@@ -428,3 +428,17 @@ async def test_an_older_airslice_without_events_still_works(hass, aioclient_mock
     aioclient_mock.get(f"{URL}/api/events", status=404)
     await setup(hass)
     assert hass.states.get("sensor.airslice_pandan_print_status").state == "pause"
+
+
+async def test_the_last_print_stays_readable_once_it_has_ended(hass, aioclient_mock):
+    done = {
+        **LIVE_PRINTER,
+        "current_job": None,
+        "last_job": {"id": "j1", "started_at": 1793610000, "weight_g": 89.3, "length_m": 29.5},
+        "status": {**LIVE_PRINTER["status"], "state": "FINISH"},
+    }
+    mock_live(aioclient_mock, done)
+    await setup(hass)
+    assert hass.states.get("sensor.airslice_pandan_print_status").state == "finish"
+    assert hass.states.get("sensor.airslice_pandan_print_weight").state == "89.3"
+    assert hass.states.get("sensor.airslice_pandan_start_time").state.startswith("2026-")

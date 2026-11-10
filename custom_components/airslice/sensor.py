@@ -82,16 +82,22 @@ def active_tray(printer: dict[str, Any]) -> str | None:
     return next((tray_label(t) for t in trays_of(printer) if t.get("active")), "none")
 
 
+def job_of(printer: dict[str, Any]) -> dict[str, Any]:
+    """The print now, else the last one: an automation that runs when a print
+    ends still wants its start time and weight."""
+    return printer.get("current_job") or printer.get("last_job") or {}
+
+
 def job_time(field: str) -> Callable[[dict[str, Any]], datetime | None]:
     def value(printer: dict[str, Any]) -> datetime | None:
-        ts = (printer.get("current_job") or {}).get(field)
+        ts = job_of(printer).get(field)
         return datetime.fromtimestamp(ts, UTC) if ts else None
 
     return value
 
 
 def job_value(field: str) -> Callable[[dict[str, Any]], Any]:
-    return lambda printer: (printer.get("current_job") or {}).get(field)
+    return lambda printer: job_of(printer).get(field)
 
 
 def from_status(field: str) -> Callable[[dict[str, Any]], Any]:

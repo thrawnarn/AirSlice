@@ -32,6 +32,11 @@ class PrinterCamera(PrinterEntity, Camera):
         PrinterEntity.__init__(self, coordinator, printer, "camera", "camera")
         Camera.__init__(self)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Where AirSlice gets its picture: `ha` means through another camera entity."""
+        return {"source": self.printer.get("camera"), "source_entity": self.printer.get("camera_entity")}
+
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         try:
             return await self.coordinator.api.camera(self.printer_id)
