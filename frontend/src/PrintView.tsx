@@ -3,7 +3,7 @@ import { api, findModelLink } from "./api";
 import type { ConnectionSettings, FilamentInfo, Job, MeshTransform, NextPlateSuggestion, PlateInfo, SliceTweaks, Printer, ProfileChoices, QueueEntry, ResolvedModel, SlicedFile, Spool as SpoolmanSpool, Suggestion, Tray, TrayFilament } from "./types";
 import { CollectionPicker } from "./CollectionsView";
 import { PrintControls } from "./PrintersView";
-import { TrayPicker, TraysSheet, loadedTrays, money, plateName, usePlates, usePrinterSpools } from "./Trays";
+import { TrayPicker, TraysSheet, loadedTrays, money, plateName, roughCost, useCostSettings, usePlates, usePrinterSpools } from "./Trays";
 import { TweakPicker, cleanTweaks, describeTweaks } from "./Tweaks";
 import { CameraView, Notice, Sheet, Spool, fmtLeft, trayLabel, fmtDuration, fmtMinutes, isBusy, printerState, toast, usePoll, remoteImg } from "./ui";
 import { locale, tr } from "./i18n";
@@ -784,6 +784,15 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
   const [copies, setCopies] = useState(1);
   const [openFile, setOpenFile] = useState(BASE_FILE);
   const plates = usePlates();
+  const costSettings = useCostSettings();
+  // Before slicing: a rough cost from the file's own numbers for a plate,
+  // times the copies for the chosen one.
+  const plateCost = (p: PlateInfo): string | null => {
+    const one = roughCost(costSettings, p.prediction_secs, p.weight_g);
+    if (!one) return null;
+    if (p.index !== plate || copies <= 1) return `≈\u00a0${money(one)}`;
+    return tr("≈\u00a0{0} for {1} copies", [money({ total: one.total * copies, currency: one.currency }), copies]);
+  };
   // "" = the printer's default plate, or the file's/profile's own when it has none.
   const [bedType, setBedType] = useState("");
   // Other plates of this file to print together with the chosen one.
@@ -993,7 +1002,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
               )}
               {(p.prediction_secs || p.weight_g) && (
                 <div className="faint small num">
-                  {[p.prediction_secs ? fmtDuration(p.prediction_secs) : null, p.weight_g ? `${Math.round(p.weight_g)} g` : null].filter(Boolean).join(" · ")}
+                  {[p.prediction_secs ? fmtDuration(p.prediction_secs) : null, p.weight_g ? `${Math.round(p.weight_g)} g` : null, plateCost(p)].filter(Boolean).join(" · ")}
                 </div>
               )}
             </button>

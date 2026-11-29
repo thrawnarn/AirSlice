@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { Job, ModelFile, Printer, ResolvedModel } from "./types";
 import { Notice, Spool, fmtDuration, fmtSize, remoteImg } from "./ui";
+import { money, roughCost, useCostSettings } from "./Trays";
 import { locale, tr } from "./i18n";
 
 export const SOURCE_NAMES: Record<string, string> = { makerworld: "MakerWorld", printables: "Printables", thingiverse: "Thingiverse" };
@@ -219,11 +220,13 @@ export function FileRow({ file, selected, onSelect, printer, printed = 0 }: { fi
   const mine = shortModel(printer?.printer_model);
   const madeForMine = !!mine && shortModel(file.printer) === mine;
   const compatible = !!mine && file.compatible.some((c) => shortModel(c) === mine);
+  const rough = roughCost(useCostSettings(), file.prediction_secs, file.weight_g);
   const meta: string[] = [];
   if (file.printer) meta.push(tr("for {0}", [file.printer]));
   if (file.plates) meta.push(file.plates === 1 ? tr("1 plate") : tr("{0} plates", [file.plates]));
   if (file.prediction_secs) meta.push(fmtDuration(file.prediction_secs));
   if (file.weight_g) meta.push(`${Math.round(file.weight_g)} g`);
+  if (rough) meta.push(`≈\u00a0${money(rough)}`);
   if (file.size_bytes) meta.push(fmtSize(file.size_bytes));
   if (file.folder) meta.push(file.folder);
   return (

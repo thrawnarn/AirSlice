@@ -127,14 +127,19 @@ async fn view(state: &Shared, job: Job) -> JobView {
     let (mut spools, mut cost_estimate) = (None, None);
     if let (Some(slice), JobState::Sliced | JobState::Queued | JobState::Started) = (&job.slice, job.state) {
         let printer_spools = crate::spoolman::for_printer(state, &slice.printer_id).await;
-        let mapping = job
-            .print
-            .as_ref()
-            .map(|p| p.ams_mapping.clone())
-            .or_else(|| suggestion.as_ref().map(|s| s.ams_mapping.clone()))
-            .unwrap_or_default();
+        let mut mapping = job.print.as_ref().map(|p| p.ams_mapping.clone()).or_else(|| suggestion.as_ref().map(|s| s.ams_mapping.clone()));
+        if mapping.is_none() && job.state == JobState::Queued {
+            // Queued: the trays a person chose, else what it would print from now.
+            mapping = state.store.read(|d| d.queue.iter().find(|q| q.job_id == job.id).and_then(|q| q.options.ams_mapping.clone())).await;
+            if mapping.is_none() {
+                let status = state.printers.status(&slice.printer_id).await;
+                mapping = Some(mapping::suggest_with(&slice.filaments, slice.filament_slots, &status, slice.preferred_trays.as_deref().unwrap_or(&[])).ams_mapping);
+            }
+        }
+        let mapping = mapping.unwrap_or_default();
         let costs = state.store.read(|d| d.cost.clone()).await;
-        let use_g = crate::spoolman::use_per_tray(&slice.filaments, &mapping, 1.0);
+        // Filament without a tray is priced at the general price, not left out.
+        let use_g = crate::spoolman::use_per_tray_or_unmapped(&slice.filaments, &mapping);
         let hours = slice.prediction_secs.map(|s| s as f64 / 3600.0);
         let prices = crate::spoolman::prices_for_printer(state, &slice.printer_id).await;
         cost_estimate = crate::spoolman::cost(&use_g, &prices, hours, &costs, false);
@@ -335,7 +340,7 @@ pub async fn cost_with_trays(State(state): State<Shared>, Path(id): Path<String>
     let job = jobs::get_job(&state, &id).await.ok_or_else(|| AppError::not_found("job not found"))?;
     let slice = job.slice.ok_or_else(|| AppError::bad_request("this job isn't sliced"))?;
     let costs = state.store.read(|d| d.cost.clone()).await;
-    let use_g = crate::spoolman::use_per_tray(&slice.filaments, &body.ams_mapping, 1.0);
+    let use_g = crate::spoolman::use_per_tray_or_unmapped(&slice.filaments, &body.ams_mapping);
     let hours = slice.prediction_secs.map(|s| s as f64 / 3600.0);
     let prices = crate::spoolman::prices_for_printer(&state, &slice.printer_id).await;
     Ok(Json(crate::spoolman::cost(&use_g, &prices, hours, &costs, false)))
@@ -397,6 +402,8 @@ pub struct QueueView {
     filament_ok: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     filament_warnings: Vec<String>,
+    /// Cost estimate with the trays it will print from.
+    cost: Option<crate::models::Cost>,
 }
 
 #[derive(Deserialize)]
@@ -446,35 +453,48 @@ pub async fn queue(State(state): State<Shared>, Query(q): Query<QueueQuery>) -> 
                         presliced: slice.is_some_and(|s| s.settings == "presliced") || job.inspection.as_ref().is_some_and(|i| i.kind == "sliced"),
                         filament_ok: true,
                         filament_warnings: vec![],
+                        cost: None,
                     })
                 })
                 .collect()
         })
         .await;
-    // Check filament against what's loaded right now.
+    // Check filament against what's loaded right now, and price each print
+    // with the trays it will use.
+    let costs = state.store.read(|d| d.cost.clone()).await;
     let mut statuses = std::collections::HashMap::new();
+    let mut prices = std::collections::HashMap::new();
     for v in out.iter_mut() {
         let (explicit, slice) = state
             .store
             .read(|d| {
                 (
-                    d.queue.iter().find(|q| q.id == v.id).map(|q| q.options.ams_mapping.is_some()).unwrap_or(false),
+                    d.queue.iter().find(|q| q.id == v.id).and_then(|q| q.options.ams_mapping.clone()),
                     d.jobs.iter().find(|j| j.id == v.job_id).and_then(|j| j.slice.clone()),
                 )
             })
             .await;
-        if explicit {
-            continue;
-        }
         let Some(slice) = slice else { continue };
-        if !statuses.contains_key(&v.printer_id) {
-            statuses.insert(v.printer_id.clone(), state.printers.status(&v.printer_id).await);
+        let mapping = match explicit {
+            Some(m) => m,
+            None => {
+                if !statuses.contains_key(&v.printer_id) {
+                    statuses.insert(v.printer_id.clone(), state.printers.status(&v.printer_id).await);
+                }
+                let s = mapping::suggest_with(&slice.filaments, slice.filament_slots, &statuses[&v.printer_id], slice.preferred_trays.as_deref().unwrap_or(&[]));
+                v.filament_ok = s.complete;
+                if !s.complete {
+                    v.filament_warnings = s.warnings.clone();
+                }
+                s.ams_mapping
+            }
+        };
+        if !prices.contains_key(&v.printer_id) {
+            prices.insert(v.printer_id.clone(), crate::spoolman::prices_for_printer(&state, &v.printer_id).await);
         }
-        let s = mapping::suggest_with(&slice.filaments, slice.filament_slots, &statuses[&v.printer_id], slice.preferred_trays.as_deref().unwrap_or(&[]));
-        v.filament_ok = s.complete;
-        if !s.complete {
-            v.filament_warnings = s.warnings;
-        }
+        let use_g = crate::spoolman::use_per_tray_or_unmapped(&slice.filaments, &mapping);
+        let hours = slice.prediction_secs.map(|s| s as f64 / 3600.0);
+        v.cost = crate::spoolman::cost(&use_g, &prices[&v.printer_id], hours, &costs, false);
     }
     Json(out)
 }

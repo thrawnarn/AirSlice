@@ -219,6 +219,8 @@ export interface QueueEntry {
   presliced: boolean;
   filament_ok: boolean;
   filament_warnings?: string[];
+  /** Cost estimate with the trays it will print from. */
+  cost?: Cost | null;
 }
 
 export interface Tray {

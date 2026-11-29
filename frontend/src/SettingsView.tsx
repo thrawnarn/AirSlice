@@ -3,6 +3,7 @@ import { api, inHomeAssistant } from "./api";
 import { currentEndpoint, enablePush, pushBlocker } from "./push";
 import type { ApiKey, ConnectionSettings, CostSettings, Info, NotifySettings, NotifyTarget, Printer } from "./types";
 import { PrinterSettings } from "./PrintersView";
+import { forgetCostSettings } from "./Trays";
 import { Notice, timeAgo, toast } from "./ui";
 import { type LangChoice, langChoice, tr, setLangChoice } from "./i18n";
 
@@ -430,6 +431,7 @@ function Costs() {
     setError(null);
     try {
       const r = await api.put<CostSettings>("settings/cost", { ...c, price_per_kg, per_hour });
+      forgetCostSettings();
       setC(r);
       setKg(show(r.price_per_kg));
       setHour(show(r.per_hour));

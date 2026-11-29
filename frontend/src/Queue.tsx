@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "./api";
 import type { Printer, QueueEntry } from "./types";
 import { fmtDuration, isBusy, remoteImg, toast, usePoll } from "./ui";
+import { money } from "./Trays";
 import { tr } from "./i18n";
 
 /** "Bambu Lab P1S 0.4 nozzle" → "P1S 0.4 nozzle" */
@@ -49,6 +50,9 @@ export function QueueBoard({ printers }: { printers: Printer[] | null }) {
       {groups.map((g) => {
         const items = queue.filter((q) => q.group === g);
         const total = items.reduce((s, q) => s + (q.prediction_secs ?? 0), 0);
+        const priced = items.filter((q) => q.cost);
+        // Only a full total: a sum missing some prints would look exact.
+        const totalCost = priced.length === items.length && priced.length > 0 ? { total: priced.reduce((s, q) => s + q.cost!.total, 0), currency: priced[0].cost!.currency } : null;
         const ofType = (printers ?? []).filter((p) => p.machine_profile === g);
         const free = ofType.filter(isFree);
         // Free printers of other types: a print can be sliced again for them.
@@ -60,6 +64,7 @@ export function QueueBoard({ printers }: { printers: Printer[] | null }) {
               <span className="faint small num">
                 {items.length === 1 ? tr("1 print") : tr("{0} prints", [items.length])}
                 {total ? `, ${fmtDuration(total)}` : ""}
+                {totalCost ? `, ≈\u00a0${money(totalCost)}` : ""}
               </span>
             </div>
             <p className="faint small" style={{ margin: "2px 0 8px" }}>
@@ -84,9 +89,10 @@ export function QueueBoard({ printers }: { printers: Printer[] | null }) {
                       {i + 1}. {q.title}
                     </div>
                     {q.plate_label && <div className="file-meta ellipsis">{q.plate_label[0].toUpperCase() + q.plate_label.slice(1)}</div>}
-                    <div className="file-meta ellipsis">
+                    <div className="file-meta">
                       {fmtDuration(q.prediction_secs)}
                       {q.weight_g ? `, ${Math.round(q.weight_g)} g` : ""}
+                      {q.cost ? `, ≈\u00a0${money(q.cost)}` : ""}
                     </div>
                     {!q.filament_ok && <div className="queue-warn">{tr("Filament not loaded — tap to choose trays")}</div>}
                   </a>

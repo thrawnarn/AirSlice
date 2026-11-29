@@ -287,7 +287,7 @@ LIVE_PRINTER = {
         "ams_units": [{"id": 0, "name": "AMS A", "humidity_pct": 35, "humidity_level": 3, "temp": 19.6, "dry_minutes": None}],
     },
 }
-QUEUED = {"id": "q1", "title": "Next one", "plate_label": "Plate 2", "prediction_secs": 3600, "weight_g": 40.0, "filament_ok": True}
+QUEUED = {"id": "q1", "title": "Next one", "plate_label": "Plate 2", "prediction_secs": 3600, "weight_g": 40.0, "filament_ok": True, "cost": {"filament": 6.0, "machine": 1.5, "total": 7.5, "currency": "kr", "actual": False}}
 
 
 def mock_live(aioclient_mock, printer=LIVE_PRINTER, queue=(), events=()):
@@ -383,7 +383,7 @@ async def test_queue_sensor_and_start_next(hass, aioclient_mock):
     await setup(hass)
     queue = hass.states.get("sensor.airslice_pandan_queue")
     assert queue.state == "1"
-    assert queue.attributes["prints"][0] == {"title": "Next one", "plate": "Plate 2", "minutes": 60, "weight": 40.0, "filament_ok": True}
+    assert queue.attributes["prints"][0] == {"title": "Next one", "plate": "Plate 2", "minutes": 60, "weight": 40.0, "cost": 7.5, "filament_ok": True}
     await hass.services.async_call("button", "press", {"entity_id": "button.airslice_pandan_start_next"}, blocking=True)
     assert any(str(c[1]).endswith("/start-next") for c in aioclient_mock.mock_calls)
 

@@ -202,6 +202,18 @@ pub fn use_per_tray(filaments: &[crate::models::SlicedFilament], mapping: &[i32]
         .collect()
 }
 
+/// Like `use_per_tray`, but filament without an AMS tray (nothing loaded
+/// matches yet, or the external spool, both -1) is kept as tray -1, so an
+/// estimate prices it at the general price instead of leaving it out. Not for
+/// booking: -1 has no spool.
+pub fn use_per_tray_or_unmapped(filaments: &[crate::models::SlicedFilament], mapping: &[i32]) -> Vec<(i32, f64)> {
+    filaments
+        .iter()
+        .filter(|f| f.used_g > 0.0)
+        .map(|f| (mapping.get(f.id as usize - 1).copied().filter(|t| *t >= 0).unwrap_or(-1), f.used_g))
+        .collect()
+}
+
 /// Cost of grams per tray plus hours, with Spoolman prices per tray where
 /// known and the general price per kg otherwise. `None` when there is no
 /// price at all.
@@ -309,6 +321,16 @@ mod tests {
         assert_eq!(prices[&0], 0.2, "linked spool");
         assert!((prices[&1] - 0.12).abs() < 1e-9, "same material and colour, averaged");
         assert!(!prices.contains_key(&2), "no match: the general price applies");
+    }
+
+    #[test]
+    fn prices_unmapped_filament_at_the_general_price() {
+        let f = |id: u32, g: f64| crate::models::SlicedFilament { id, kind: "PLA".into(), color: "#FFFFFF".into(), used_g: g, used_m: 0.0 };
+        let use_g = use_per_tray_or_unmapped(&[f(1, 10.0), f(2, 20.0), f(3, 0.0)], &[4, -1]);
+        assert_eq!(use_g, vec![(4, 10.0), (-1, 20.0)]);
+        let c = CostSettings { currency: "kr".into(), price_per_kg: Some(150.0), per_hour: None };
+        let cost = cost(&use_g, &HashMap::from([(4, 0.2)]), None, &c, false).unwrap();
+        assert_eq!(cost.total, 5.0, "10 g × 0.2 + 20 g × 0.15");
     }
 
     #[test]

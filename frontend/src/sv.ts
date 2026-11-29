@@ -15,6 +15,7 @@ export const sv: Record<string, string> = {
   "Add another file": "Lägg till en fil till",
   "Remove from the plate": "Ta bort från plattan",
   "{0} copies": "{0} kopior",
+  "≈\u00a0{0} for {1} copies": "≈\u00a0{0} för {1} kopior",
   "Choose files": "Välj filer",
   "Upload 3MF or STL files": "Ladda upp 3MF- eller STL-filer",
   "Couldn't add {0}: {1}": "Kunde inte lägga till {0}: {1}",

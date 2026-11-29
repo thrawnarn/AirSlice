@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Prices in the queue: each print shows what it will cost with the trays it will print from, and each printer type shows the total for everything waiting. The Home Assistant queue sensor has the cost per print too.
+- A rough price before slicing: MakerWorld profiles and the plates of a downloaded project show "≈ kr" from their own time and weight, with your general price per kg and per hour. The chosen plate shows the total for all copies. After slicing you get the exact price as before.
+- Fixed: a print already in the queue showed a price without its filament on its own page.
+- Filament on the external spool, or not matched to a tray yet, now counts at the general price in estimates instead of being left out.
+
 ## 0.4.2
 
 - The Home Assistant integration can now show what the printers are doing, not just the history: live status, pause, resume and stop, the chamber light, print speed, the camera, the queue with a start-next button, what's in each tray, and events for automations. Update the integration too.

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
-import type { BuildPlate, NamedProfile, Printer, ProfileChoices, Spool as SpoolmanSpool, Tray } from "./types";
+import type { BuildPlate, CostSettings, NamedProfile, Printer, ProfileChoices, Spool as SpoolmanSpool, Tray } from "./types";
 import { Notice, Sheet, Spool, toast, trayLabel } from "./ui";
 import { locale, tr } from "./i18n";
 
@@ -39,7 +39,39 @@ export function spoolLine(s: SpoolmanSpool | undefined | null): string {
 
 export function money(c: { total: number; currency: string }): string {
   const v = c.total >= 100 ? Math.round(c.total).toLocaleString(locale) : c.total.toLocaleString(locale, { minimumFractionDigits: Number.isInteger(c.total) ? 0 : 2, maximumFractionDigits: 2 });
-  return c.currency ? `${v} ${c.currency}` : v;
+  return c.currency ? `${v}\u00a0${c.currency}` : v;
+}
+
+let costRequest: Promise<CostSettings | null> | null = null;
+
+/** The price settings (fetched once; `forgetCostSettings` after saving). */
+export function useCostSettings(): CostSettings | null {
+  const [c, setC] = useState<CostSettings | null>(null);
+  useEffect(() => {
+    costRequest ??= api.get<CostSettings>("settings/cost").catch(() => {
+      costRequest = null;
+      return null;
+    });
+    let live = true;
+    costRequest.then((v) => live && setC(v));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return c;
+}
+
+export function forgetCostSettings() {
+  costRequest = null;
+}
+
+/** A rough cost before slicing, from the general price per kg and per hour
+ * (no tray is chosen yet). `null` without grams or a price per kg. */
+export function roughCost(c: CostSettings | null, secs: number | null | undefined, grams: number | null | undefined): { total: number; currency: string } | null {
+  if (!c || !grams || !c.price_per_kg || c.price_per_kg <= 0) return null;
+  const machine = secs && c.per_hour && c.per_hour > 0 ? (secs / 3600) * c.per_hour : 0;
+  const total = Math.round(((grams / 1000) * c.price_per_kg + machine) * 100) / 100;
+  return { total, currency: c.currency.trim() };
 }
 
 let platesRequest: Promise<BuildPlate[]> | null = null;

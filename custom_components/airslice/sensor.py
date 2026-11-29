@@ -309,6 +309,7 @@ class QueueSensor(PrinterEntity, SensorEntity):
                     "plate": q.get("plate_label"),
                     "minutes": round(q["prediction_secs"] / 60) if q.get("prediction_secs") else None,
                     "weight": q.get("weight_g"),
+                    "cost": (q.get("cost") or {}).get("total"),
                     "filament_ok": q.get("filament_ok"),
                 }
                 for q in self._queue
