@@ -520,6 +520,15 @@ impl Slicer {
             }),
         };
         let mut set: Vec<(String, String)> = req.overrides.to_vec();
+        // The process profile turns the prime tower on even where the project's
+        // author turned it off, and their models may stand where it would go.
+        if process_path.is_some()
+            && is_3mf(&input)
+            && !set.iter().any(|(k, _)| k == PRIME_TOWER)
+            && crate::threemf::project_setting(&input, PRIME_TOWER).as_deref() == Some("0")
+        {
+            set.push((PRIME_TOWER.to_string(), "0".to_string()));
+        }
         if let Some(plate) = target {
             set.push((BED_TYPE.to_string(), plate));
         }
@@ -640,8 +649,12 @@ impl Slicer {
         }
 
         // Models added to a plate can make the prime tower too deep for where it
-        // stands (OrcaSlicer's -102). Filament changes still purge without it.
-        if together && run.error.as_deref().is_some_and(|e| e.contains(TOWER_OFF_BED)) {
+        // stands (OrcaSlicer's -102), and a project made for another printer can
+        // have models where this printer's tower goes (-101, G-code conflicts).
+        // Filament changes still purge without it.
+        let off_bed = together && run.error.as_deref().is_some_and(|e| e.contains(TOWER_OFF_BED));
+        let conflict = run.error.as_deref().is_some_and(|e| e.contains(TOWER_CONFLICT));
+        if off_bed || conflict {
             match &process_path {
                 Some(p) => set_json_setting(p, PRIME_TOWER, "0").await?,
                 None => {
@@ -655,7 +668,12 @@ impl Slicer {
             reset_dir(&out_dir).await?;
             tracing::info!("retrying without a prime tower");
             run = self.run(&args, req.work_dir, &out_dir, req.progress).await?;
-            notes.push("sliced without a prime tower: it didn't fit on the plate with these models".to_string());
+            notes.push(if off_bed {
+                "sliced without a prime tower: it didn't fit on the plate with these models"
+            } else {
+                "sliced without a prime tower: it stood in the way of the models"
+            }
+            .to_string());
         }
 
         let Run { status, text, log_tail, error, output } = run;
@@ -997,6 +1015,8 @@ const BED_TYPE: &str = "curr_bed_type";
 const PRIME_TOWER: &str = "enable_prime_tower";
 /// Part of OrcaSlicer's error for G-code outside the bed.
 const TOWER_OFF_BED: &str = "unprintable area";
+/// Part of OrcaSlicer's error for paths that cross, usually the prime tower's.
+const TOWER_CONFLICT: &str = "G-code conflicts";
 /// OrcaSlicer's plate when nothing says otherwise.
 const DEFAULT_PLATE: &str = "Cool Plate";
 /// The last complete progress line OrcaSlicer wrote, e.g.
