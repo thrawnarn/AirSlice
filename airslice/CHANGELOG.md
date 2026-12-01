@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+
+- Fixed: a project made for another printer could fail with "G-code conflicts" when this printer's prime tower landed on a model. A prime tower the project's author turned off now stays off, and if the tower still collides AirSlice slices again without it (filament changes still purge into the chute).
+
 ## 0.4.3
 
 - Prices in the queue: each print shows what it will cost with the trays it will print from, and each printer type shows the total for everything waiting. The Home Assistant queue sensor has the cost per print too.
