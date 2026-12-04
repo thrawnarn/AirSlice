@@ -182,6 +182,15 @@ fn tools() -> Value {
             "annotations": read,
         }),
         json!({
+            "name": "upload_file", "title": "Upload a file",
+            "description": "Make a job from a file you have (e.g. a model you just designed), without printing: file_name + file_base64. Returns the job (state \"ready\" with its plates, or \"failed\" when the file can't be read). Then slice_job to check time, weight and cost, and print_job or queue_job once the person says so. For a model on MakerWorld, Printables or Thingiverse use create_job with the link instead.",
+            "inputSchema": {"type": "object", "properties": {
+                "file_name": id("The file name, ending in .3mf, .stl, .obj, .step or .gcode.3mf"),
+                "file_base64": id("The file's bytes, base64"),
+            }, "required": ["file_name", "file_base64"]},
+            "annotations": {"openWorldHint": false},
+        }),
+        json!({
             "name": "print_file", "title": "Print a file in chosen colours",
             "description": "Start a print right away from a file, in the colours you name: slices with the chosen trays' filament and colour and starts as soon as it's sliced. The file is a model link (MakerWorld, Printables, Thingiverse), an earlier job (job_id, e.g. from list_jobs or list_prints), or the file itself (file_name + file_base64; a link is better for anything big). colors has one entry per filament of the file, in the file's order (a plain STL/OBJ/STEP has one): a colour name (\"red\", \"white PETG\"), a #RRGGBB code or a tray id from get_available_colors. Filaments left out keep the suggested tray. A colour that nothing loaded matches is refused instead of guessed. Returns the job and the trays chosen; poll get_job. Only with the person's word that the plate is clear.",
             "inputSchema": {"type": "object", "properties": {
@@ -325,7 +334,7 @@ fn plan(name: &str, args: &Map<String, Value>) -> Result<Plan, String> {
                 false => call(Method::GET, format!("/prints?limit={limit}"), None),
             }
         }
-        "print_file" => Err("print_file runs on its own".into()),
+        "print_file" | "upload_file" => Err(format!("{name} runs on its own")),
         other => Err(format!("unknown tool {other:?}")),
     }
 }
@@ -412,6 +421,17 @@ fn text(s: impl Into<String>, is_error: bool) -> Value {
 }
 
 async fn call_tool(state: &Shared, auth: &HeaderMap, name: &str, args: &Map<String, Value>) -> Value {
+    if name == "upload_file" {
+        return match upload_file(state, args).await {
+            Ok(v) => {
+                let v = shape("get_job", v);
+                let mut out = text(v.to_string(), false);
+                out["structuredContent"] = v;
+                out
+            }
+            Err(e) => text(e, true),
+        };
+    }
     if name == "print_file" {
         return match print_file(state, args).await {
             Ok(v) => {
@@ -478,6 +498,27 @@ async fn call_tool(state: &Shared, auth: &HeaderMap, name: &str, args: &Map<Stri
     }
 }
 
+/// `file_name` + `file_base64` (a data: URL works too) saved as a new job.
+async fn save_upload(state: &Shared, args: &Map<String, Value>) -> Result<crate::models::Job, String> {
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let data = s("file_base64").ok_or("file_base64 is required")?;
+    let name = s("file_name").ok_or("file_name is required with file_base64")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.split_once(',').filter(|(h, _)| h.starts_with("data:")).map(|(_, d)| d).unwrap_or(data))
+        .map_err(|e| format!("file_base64 isn't base64: {e}"))?;
+    if bytes.len() as u64 > crate::sources::MAX_DOWNLOAD {
+        return Err("the file is too big".into());
+    }
+    let chunks = futures::stream::iter([Ok::<_, std::convert::Infallible>(bytes::Bytes::from(bytes))]);
+    crate::jobs::create_upload(state, name, chunks).await.map_err(|e| format!("{e:#}"))
+}
+
+/// `upload_file`: the file becomes a job, nothing is sliced or printed.
+async fn upload_file(state: &Shared, args: &Map<String, Value>) -> Result<Value, String> {
+    let job = save_upload(state, args).await?;
+    serde_json::to_value(&job).map_err(|e| e.to_string())
+}
+
 /// `print_file`: the colours become trays on the chosen printer, then the job
 /// is made (or reused), sliced with those trays and started once sliced, the
 /// way quick-print does it.
@@ -510,16 +551,8 @@ async fn print_file(state: &Shared, args: &Map<String, Value>) -> Result<Value, 
     }
     // An upload or an earlier job: the file is here, so the colours can be
     // checked against it before anything is sliced.
-    let existing = if let Some(data) = s("file_base64") {
-        let name = s("file_name").ok_or("file_name is required with file_base64")?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data.split_once(',').filter(|(h, _)| h.starts_with("data:")).map(|(_, d)| d).unwrap_or(data))
-            .map_err(|e| format!("file_base64 isn't base64: {e}"))?;
-        if bytes.len() as u64 > crate::sources::MAX_DOWNLOAD {
-            return Err("the file is too big".into());
-        }
-        let chunks = futures::stream::iter([Ok::<_, std::convert::Infallible>(bytes::Bytes::from(bytes))]);
-        Some(jobs::create_upload(state, name, chunks).await.map_err(|e| format!("{e:#}"))?)
+    let existing = if s("file_base64").is_some() {
+        Some(save_upload(state, args).await?)
     } else if args.contains_key("job_id") {
         let id = path_id(args, "job_id")?;
         Some(jobs::get_job(state, &id).await.ok_or("job not found")?)
@@ -727,7 +760,7 @@ mod tests {
             for k in required {
                 a.insert(k.into(), if k == "plate_is_clear" { Value::Bool(true) } else { json!("abc") });
             }
-            if name == "print_file" {
+            if name == "print_file" || name == "upload_file" {
                 continue;
             }
             if name == "control_printer" {

@@ -163,6 +163,9 @@ screenshots).
   `tree_support_wall_count` -1). Orca prints `key: value not in range [..]` and exits
   -18; `slicer.rs` drops exactly those keys (`threemf::drop_settings`) and retries once.
   OrcaSlicer 2.3.1 segfaulted on BS 2.8 projects even after that; 2.4.2 slices them.
+- A 3MF without `Metadata/project_settings.config` (CAD exports, e.g. SolidCraft) makes OrcaSlicer 2.4.2 segfault
+  when no `--load-filaments` is given (same for a bare STL); `run_slice` gives it the printer's default filament
+  (`threemf::has_project_settings`), and `tray_choice` treats it as one slot. Found 2026-12-04.
 - OrcaSlicer 2.4 `result.json` says `"error_string": "Success."` with `return_code` 0 —
   only the return code means failure.
 - Copies: `--repetitions N --arrange 1` works on 3MF projects (all objects of the plate
@@ -470,7 +473,7 @@ screenshots).
   keys only (a cookie session is refused, since another page could call tools with it), and the Origin must match the Host.
   Ids for paths go through `path_id`. Print tools need `plate_is_clear: true` (the queue rule). `shape` shortens job
   lists and logs. A new tool needs an entry in `tools()` and in `plan()`; `every_tool_has_a_plan` checks both.
-  `print_file` is the one native tool (calls `jobs::` directly): colours → trays with `colors::pick` (names incl. Swedish,
+  `print_file` and `upload_file` (file → job, no slicing) are the native tools (call `jobs::` directly): colours → trays with `colors::pick` (names incl. Swedish,
   several shades per name, CIELAB ΔE ≤ 35 or the tray's own nearest name; a material word filters), refuses a busy
   printer, checks colour count against the file and, for pre-sliced files, the slot's material (`mapping::base_type`).
   Uploads/earlier jobs get `auto` + `auto_print` and then `jobs::slice`, so they start once sliced; links go through

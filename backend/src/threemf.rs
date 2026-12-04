@@ -374,6 +374,12 @@ pub fn slice_results(path: &Path) -> anyhow::Result<(Vec<PlateSlice>, u32)> {
     Ok((plates, slots.max(max_used)))
 }
 
+/// Whether the 3MF carries slicer project settings (Bambu Studio/OrcaSlicer
+/// projects do; plain 3MFs from CAD programs don't).
+pub fn has_project_settings(path: &Path) -> bool {
+    open(path).is_ok_and(|z| z.index_for_name(PROJECT_SETTINGS).is_some())
+}
+
 /// One project setting, e.g. `curr_bed_type`.
 pub fn project_setting(path: &Path, key: &str) -> Option<String> {
     let mut zip = open(path).ok()?;

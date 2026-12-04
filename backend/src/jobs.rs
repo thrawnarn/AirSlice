@@ -836,7 +836,8 @@ async fn tray_choice(state: &Shared, printer: &Printer, inspection: &Inspection,
         return Ok(None);
     }
     let mesh = inspection.kind == "mesh";
-    let slots: Vec<FilamentInfo> = if mesh {
+    // A 3MF without project settings lists no filaments but slices with one.
+    let slots: Vec<FilamentInfo> = if mesh || inspection.filaments.is_empty() {
         vec![FilamentInfo { kind: String::new(), color: String::new() }]
     } else {
         inspection.filaments.clone()
@@ -1164,7 +1165,11 @@ async fn run_slice(
                     }
                     let choices = index.choices_for(&printer.machine_profile);
                     let process = process.clone().or(choices.default_process.clone());
-                    let filament = match (*arrange, filament.clone()) {
+                    // A bare mesh, or a 3MF without project settings (e.g. from a
+                    // CAD program), has no filament of its own: OrcaSlicer
+                    // segfaults on it when none is loaded.
+                    let bare = *arrange || !threemf::has_project_settings(input);
+                    let filament = match (bare, filament.clone()) {
                         (true, None) => index.default_filament(&printer.machine_profile),
                         (_, f) => f,
                     };
