@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.6
+
+- Supports are now a row of choices on the slice page (as set up, none, tree, normal) instead of folded away under the other settings.
+- AirSlice tells you when a model needs supports: sliced without them, OrcaSlicer's check for floating parts and overhangs shows up on the sliced page, with a button that slices it again with tree supports. A print started through the MCP (`print_file`) isn't started when the model needs supports and none were chosen.
+
 ## 0.4.5
 
 - Fixed: a 3MF without slicer settings, as CAD programs export it, made OrcaSlicer crash ("signal 11") while slicing. It now slices with the printer's default filament, or with the chosen tray's.
