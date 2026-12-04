@@ -382,6 +382,8 @@ pub async fn import(state: &Shared, body: ImportPrint) -> anyhow::Result<ImportR
         tweaks: Default::default(),
         options: None,
         files: vec![],
+        warnings: vec![],
+        needs_support: false,
         output_path: Default::default(),
     });
     job.print = Some(PrintStart {
@@ -494,6 +496,8 @@ mod tests {
             tweaks: Default::default(),
             options: None,
             files: vec![],
+            warnings: vec![],
+            needs_support: false,
             output_path: Default::default(),
         });
         job.print = Some(PrintStart {

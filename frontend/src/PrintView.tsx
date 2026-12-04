@@ -1350,6 +1350,7 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
     run(() => api.post<Job>(`jobs/${job.id}/print`, body()), offline ? tr("Will send when {0} is back", [printer?.name ?? tr("the printer")]) : tr("Sending to the printer"));
   const addToQueue = () => run(() => api.post<Job>(`jobs/${job.id}/queue`, body()), tr("Added to the queue"));
   const changeSettings = () => run(() => api.post<Job>(`jobs/${job.id}/reslice`));
+  const sliceWithSupports = () => run(() => api.post<Job>(`jobs/${job.id}/slice-with-supports`, { kind: "tree" }), tr("Slicing with supports"));
   const sliceForTrays = (ids: number[], extraTrays?: Record<string, number>) => run(() => api.post<Job>(`jobs/${job.id}/slice-with-trays`, { ams_mapping: ids, extra_trays: extraTrays }));
   /** A person picked another tray. */
   function pickTray(filament: number, id: number) {
@@ -1416,6 +1417,17 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
 
   return (
     <section>
+      {slice.needs_support && (
+        <Notice tone="warn">
+          <b>{tr("This model needs supports")}</b>
+          <div>{slice.tweaks?.supports === "off" ? tr("You sliced it without supports, but parts of it would print in the air.") : tr("OrcaSlicer found overhangs that would print in the air without supports.")}</div>
+          {canReslice && (
+            <button className="btn small" style={{ marginTop: 8 }} onClick={() => void sliceWithSupports()} disabled={busy}>
+              {tr("Slice again with supports")}
+            </button>
+          )}
+        </Notice>
+      )}
       <Preview jobId={job.id} source="sliced" printerId={slice.printer_id} colorFor={mappedColor} note={tr("As sliced, in the colours of the trays chosen below.")} />
       {!job.files_removed && (
         <button className="btn small" style={{ marginTop: 8 }} onClick={() => setShowLayers(true)}>

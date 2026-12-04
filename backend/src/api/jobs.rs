@@ -335,6 +335,26 @@ pub async fn slice_with_trays(State(state): State<Shared>, Path(id): Path<String
     Ok(Json(view(&state, job).await))
 }
 
+#[derive(Deserialize)]
+pub struct SupportsBody {
+    /// "tree" or "normal".
+    #[serde(default = "tree")]
+    kind: String,
+}
+
+fn tree() -> String {
+    "tree".into()
+}
+
+/// Slice a sliced job again with supports.
+pub async fn slice_with_supports(State(state): State<Shared>, Path(id): Path<String>, Json(body): Json<SupportsBody>) -> ApiResult<Json<JobView>> {
+    if !["tree", "normal"].contains(&body.kind.as_str()) {
+        return Err(AppError::bad_request("supports must be tree or normal"));
+    }
+    let job = jobs::slice_with_supports(&state, &id, &body.kind).await.map_err(bad)?;
+    Ok(Json(view(&state, job).await))
+}
+
 /// The cost of a sliced job with other trays, which needs no new slice.
 pub async fn cost_with_trays(State(state): State<Shared>, Path(id): Path<String>, Json(body): Json<TraysBody>) -> ApiResult<Json<Option<crate::models::Cost>>> {
     let job = jobs::get_job(&state, &id).await.ok_or_else(|| AppError::not_found("job not found"))?;

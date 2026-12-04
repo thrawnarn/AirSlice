@@ -189,6 +189,10 @@ export interface SliceOutcome {
   preferred_trays?: number[] | null;
   /** Build plate the G-code was made for (BuildPlate value). */
   bed_type?: string | null;
+  /** OrcaSlicer's warnings about the slice. */
+  warnings?: string[];
+  /** Sliced without supports, and OrcaSlicer found overhangs that need them. */
+  needs_support?: boolean;
 }
 
 export interface MeshTransform {

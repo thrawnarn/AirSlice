@@ -65,6 +65,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         )
         .route("/jobs/next-plate", get(jobs::next_plate_suggestion))
         .route("/jobs/{id}/slice-with-trays", post(jobs::slice_with_trays))
+        .route("/jobs/{id}/slice-with-supports", post(jobs::slice_with_supports))
         .route("/jobs/{id}/cost-with-trays", post(jobs::cost_with_trays))
         .route("/jobs/{id}/filament-check", post(jobs::filament_check))
         .route("/jobs/{id}/extras", post(jobs::add_extra))

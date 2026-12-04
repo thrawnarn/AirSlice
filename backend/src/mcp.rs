@@ -97,7 +97,7 @@ fn tools() -> Value {
         }),
         json!({
             "name": "slice_job", "title": "Slice",
-            "description": "Slice a ready job with OrcaSlicer for a printer. Returns at once with state \"slicing\"; poll get_job until \"sliced\", which brings print time, weight, the tray suggestion and a cost estimate.",
+            "description": "Slice a ready job with OrcaSlicer for a printer. Returns at once with state \"slicing\"; poll get_job until \"sliced\", which brings print time, weight, the tray suggestion and a cost estimate. When slice.needs_support is true, OrcaSlicer found overhangs that need supports: tell the person, and slice again with tweaks.supports \"tree\" unless they say otherwise.",
             "inputSchema": {"type": "object", "properties": {
                 "job_id": id("Job id"),
                 "printer_id": id("Printer id; the default printer when omitted"),

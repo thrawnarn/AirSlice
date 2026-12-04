@@ -394,6 +394,12 @@ screenshots).
   header for both paths. Presets live in `Data::slice_presets` (None = defaults).
   `fixtures/gears.3mf` and the "painted" test file don't slice in real Orca; use a real
   MakerWorld project.
+- Support check: with supports off, OrcaSlicer 2.4.2 runs "Checking support necessity" and puts e.g. "It seems object x
+  has floating cantilever. Please re-orient the object or enable support generation." (also floating regions, large
+  overhangs) in result.json `sliced_plates[].warning_message`. `slicer::result_warnings` → `SliceOutcome::warnings`,
+  `needs_support` when one asks to "enable support". The sliced page offers `POST jobs/{id}/slice-with-supports`
+  (same options, `tweaks.supports` tree); an `auto` job (print_file) isn't started when it needs supports and none were
+  chosen. Bare meshes are auto-oriented first, so a T-shape gets flipped and needs none; test with a 3D cross.
 - AirSlice must work without Home Assistant: HA features (notifications, HA camera)
   are optional and explain what to set up when HA isn't reachable.
 - HMS texts (`printer/hms.rs`): Bambu's `e.bambulab.com/query.php?lang=en|sv`

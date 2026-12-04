@@ -725,6 +725,26 @@ pub async fn slice_with_trays(state: &Shared, id: &str, mapping: &[i32], extra_t
     slice(state, id, opts).await
 }
 
+/// Slice a sliced job again as it was asked, with supports of this kind.
+pub async fn slice_with_supports(state: &Shared, id: &str, kind: &str) -> anyhow::Result<Job> {
+    let job = get_job(state, id).await.ok_or_else(|| anyhow!("job not found"))?;
+    let sliced = job.slice.clone().ok_or_else(|| anyhow!("this job isn't sliced"))?;
+    if sliced.settings == "presliced" {
+        bail!("This file came sliced, so its supports are in the file. Use “Change plate or settings” to slice it again.");
+    }
+    let mut opts = sliced.options.clone().unwrap_or_else(|| SliceOptions {
+        printer_id: Some(sliced.printer_id.clone()),
+        plate: Some(sliced.plate),
+        settings: Some(sliced.settings.clone()),
+        transform: sliced.transform.clone().unwrap_or_default(),
+        bed_type: sliced.bed_type.clone(),
+        tweaks: sliced.tweaks.clone(),
+        ..Default::default()
+    });
+    opts.tweaks.supports = Some(kind.to_string());
+    slice(state, id, opts).await
+}
+
 /// The added models a slice asks for, checked.
 fn chosen_extras(job: &Job, opts: &SliceOptions) -> anyhow::Result<Vec<(PlateExtra, ExtraChoice)>> {
     let mut out = Vec::new();
@@ -1073,6 +1093,17 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
             }
             return;
         }
+        // OrcaSlicer found overhangs that print in the air without supports:
+        // a person decides, unless they turned supports off on purpose.
+        let held = job.slice.as_ref().is_some_and(|s| s.needs_support && s.tweaks.supports.is_none());
+        if job.auto && held {
+            let _ = update_job(&st, &id, |j| {
+                j.auto = false;
+                j.push_log("Not started: OrcaSlicer says this model needs supports. Slice it again with supports, or start it as it is.");
+            })
+            .await;
+            return;
+        }
         if job.auto {
             let opts = job.auto_print.clone().unwrap_or_default();
             if let Err(e) = print(&st, &id, opts).await {
@@ -1154,6 +1185,7 @@ async fn run_slice(
         }
         _ => input,
     };
+    let mut warnings = Vec::new();
     let (output, settings) = match &plan {
         Plan::Presliced => (input.clone(), "presliced"),
         Plan::Project { .. } | Plan::Printer { .. } => {
@@ -1233,6 +1265,10 @@ async fn run_slice(
                 log(state, id, format!("orca: {line}")).await;
             }
             log(state, id, format!("Sliced in {:.0} s", started.elapsed().as_secs_f64())).await;
+            for w in &out.warnings {
+                log(state, id, format!("OrcaSlicer: {w}")).await;
+            }
+            warnings = out.warnings.clone();
             let final_path = dir.join("sliced.3mf");
             if out.output != final_path {
                 tokio::fs::rename(&out.output, &final_path).await.context("saving sliced file")?;
@@ -1278,6 +1314,8 @@ async fn run_slice(
         tweaks: if overrides.is_empty() { Default::default() } else { tweaks },
         options: None,
         files: vec![],
+        needs_support: crate::slicer::needs_support(&warnings),
+        warnings,
         output_path: output.clone(),
     };
     let file_name = output.file_name().map(|n| n.to_string_lossy().into_owned());

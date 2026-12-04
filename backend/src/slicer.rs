@@ -403,6 +403,8 @@ pub struct SliceOutput {
     pub plate: Option<u32>,
     /// Objects of added models that should be on the plate.
     pub extra_objects: u32,
+    /// OrcaSlicer's warnings about the slice, e.g. that it needs supports.
+    pub warnings: Vec<String>,
 }
 
 pub struct Slicer {
@@ -676,7 +678,7 @@ impl Slicer {
             .to_string());
         }
 
-        let Run { status, text, log_tail, error, output } = run;
+        let Run { status, text, log_tail, error, output, warnings } = run;
         match (status.success(), output, error) {
             (true, Some(output), None) => Ok(SliceOutput {
                 output,
@@ -685,6 +687,7 @@ impl Slicer {
                 notes,
                 plate: together.then_some(plate),
                 extra_objects,
+                warnings,
             }),
             // Still off the bed without a tower: the models themselves don't fit.
             (_, _, Some(err)) if together && err.contains(TOWER_OFF_BED) => {
@@ -928,14 +931,12 @@ impl Slicer {
 
         // OrcaSlicer writes result.json with a return code; its error string
         // is "Success." when the code is 0 (2.4).
-        let error = tokio::fs::read(out_dir.join("result.json"))
-            .await
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| result_error(&v));
+        let result = tokio::fs::read(out_dir.join("result.json")).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let error = result.as_ref().and_then(result_error);
+        let warnings = result.as_ref().map(result_warnings).unwrap_or_default();
 
         let output = crate::threemf::find_output(out_dir);
-        Ok(Run { status, text, log_tail, error, output })
+        Ok(Run { status, text, log_tail, error, output, warnings })
     }
 }
 
@@ -943,6 +944,26 @@ fn result_error(result: &Value) -> Option<String> {
     let code = result.get("return_code").and_then(|c| c.as_i64()).unwrap_or(0);
     let msg = result.get("error_string").and_then(|e| e.as_str()).unwrap_or("").trim();
     (code != 0).then(|| if msg.is_empty() { format!("return code {code}") } else { msg.to_string() })
+}
+
+/// Each plate's `warning_message`, e.g. "It seems object x has floating
+/// cantilever. Please re-orient the object or enable support generation."
+fn result_warnings(result: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for plate in result.get("sliced_plates").and_then(|p| p.as_array()).into_iter().flatten() {
+        let msg = plate.get("warning_message").and_then(|w| w.as_str()).unwrap_or("").trim();
+        if !msg.is_empty() && !out.iter().any(|w| w == msg) {
+            out.push(msg.to_string());
+        }
+    }
+    out
+}
+
+/// OrcaSlicer checks support necessity when supports are off and asks to
+/// "enable support generation" for floating regions, floating cantilevers
+/// and large overhangs.
+pub fn needs_support(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| w.contains("enable support"))
 }
 
 /// An added model's object as a mesh file.
@@ -964,6 +985,7 @@ struct Run {
     log_tail: Vec<String>,
     error: Option<String>,
     output: Option<PathBuf>,
+    warnings: Vec<String>,
 }
 
 /// Size, turn, copies and placement, as OrcaSlicer arguments.
@@ -1080,6 +1102,17 @@ mod tests {
             Some("Invalid parameter value(s) included in the 3mf file.".into())
         );
         assert_eq!(result_error(&json!({ "return_code": -3 })), Some("return code -3".into()));
+    }
+
+    #[test]
+    fn reads_support_warnings() {
+        // OrcaSlicer 2.4.2's result.json for a cross sliced without supports (2026-12-04).
+        let w = "It seems object input.stl has floating cantilever. Please re-orient the object or enable support generation.";
+        let r = json!({ "return_code": 0, "error_string": "Success.", "sliced_plates": [{ "id": 1, "warning_message": w }, { "id": 2, "warning_message": w }] });
+        assert_eq!(result_warnings(&r), vec![w.to_string()]);
+        assert!(needs_support(&result_warnings(&r)));
+        assert!(result_warnings(&json!({ "sliced_plates": [{ "id": 1, "warning_message": "" }] })).is_empty());
+        assert!(!needs_support(&["Something else".into()]));
     }
 
     #[test]

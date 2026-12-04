@@ -619,6 +619,12 @@ pub struct SliceOutcome {
     /// The files on the plate, when models were added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SlicedFile>,
+    /// OrcaSlicer's warnings about this slice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Sliced without supports, and OrcaSlicer found overhangs that need them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_support: bool,
     #[serde(skip)]
     pub output_path: PathBuf,
 }
