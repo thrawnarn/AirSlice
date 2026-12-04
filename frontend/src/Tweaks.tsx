@@ -5,6 +5,8 @@ import { toast } from "./ui";
 import { tr } from "./i18n";
 
 const LAYERS = [0.08, 0.12, 0.16, 0.2, 0.24, 0.28];
+/** Shown outside the folded settings: models with overhangs need them. */
+const SUPPORTS: [string, string][] = [["", "As set up"], ["off", "None"], ["tree", "Tree"], ["normal", "Normal"]];
 const INFILL = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100];
 
 /** Empty fields keep the profile's or file's own setting. */
@@ -30,7 +32,7 @@ export function describeTweaks(t: SliceTweaks): string {
 
 const same = (a: SliceTweaks, b: SliceTweaks) => JSON.stringify(cleanTweaks(a) ?? {}) === JSON.stringify(cleanTweaks(b) ?? {});
 
-/** Saved presets plus quick changes to layer height, walls, infill, supports and brim. */
+/** Saved presets plus quick changes to layer height, walls, infill and brim, with supports always shown. */
 export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange: (t: SliceTweaks) => void }) {
   const [presets, setPresets] = useState<SlicePreset[]>([]);
   const [open, setOpen] = useState(false);
@@ -75,9 +77,17 @@ export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange:
           </button>
         ))}
       </div>
+      <span style={{ marginTop: 6 }}>{tr("Supports")}</span>
+      <div className="chips" role="group" aria-label={tr("Supports")}>
+        {SUPPORTS.map(([v, label]) => (
+          <button key={v || "default"} type="button" className="chip" aria-pressed={(value.supports ?? "") === v} onClick={() => set({ supports: (v || undefined) as SliceTweaks["supports"] })}>
+            {tr(label)}
+          </button>
+        ))}
+      </div>
       {changed && <small>{tr("Changed: {0}", [describeTweaks(value)])}</small>}
       <details open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)} style={{ marginTop: 8 }}>
-        <summary className="small muted">{tr("Adjust layers, walls, infill, supports and brim")}</summary>
+        <summary className="small muted">{tr("Adjust layers, walls, infill and brim")}</summary>
         <div className="tweak-grid">
           <label className="field">
             <span>{tr("Layer height")}</span>
@@ -110,15 +120,6 @@ export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange:
                   {i} %
                 </option>
               ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>{tr("Supports")}</span>
-            <select className="input" value={value.supports ?? ""} onChange={(e) => set({ supports: (e.target.value || undefined) as SliceTweaks["supports"] })}>
-              <option value="">{tr("As set up")}</option>
-              <option value="off">{tr("None")}</option>
-              <option value="normal">{tr("Normal")}</option>
-              <option value="tree">{tr("Tree")}</option>
             </select>
           </label>
           <label className="field">

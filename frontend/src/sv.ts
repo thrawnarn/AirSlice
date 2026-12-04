@@ -99,7 +99,7 @@ export const sv: Record<string, string> = {
   "Add your printer": "Lägg till din skrivare",
   "Added to the queue": "Lagd i kön",
   "Added, but the connection test failed. Open Edit to see why.": "Tillagd, men anslutningstestet misslyckades. Öppna Redigera för att se varför.",
-  "Adjust layers, walls, infill, supports and brim": "Ändra lager, väggar, utfyllnad, stöd och brätte",
+  "Adjust layers, walls, infill and brim": "Ändra lager, väggar, utfyllnad och brätte",
   "Advanced": "Avancerat",
   "AirSlice downloads the files on your printer's behalf, so it needs its own sign-in. The printer itself stays offline.": "AirSlice laddar ner filerna åt din skrivare och behöver därför en egen inloggning. Skrivaren själv förblir offline.",
   "AirSlice in the Home Assistant app": "AirSlice i Home Assistant-appen",
