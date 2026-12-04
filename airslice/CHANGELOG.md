@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+
+- Fixed: picking a preset such as Strong cleared the chosen supports, and choosing supports unmarked the preset. Supports are now their own choice: they stay when you switch presets, unless a saved preset sets supports itself.
+
 ## 0.4.6
 
 - Supports are now a row of choices on the slice page (as set up, none, tree, normal) instead of folded away under the other settings.
