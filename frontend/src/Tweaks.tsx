@@ -31,6 +31,10 @@ export function describeTweaks(t: SliceTweaks): string {
 }
 
 const same = (a: SliceTweaks, b: SliceTweaks) => JSON.stringify(cleanTweaks(a) ?? {}) === JSON.stringify(cleanTweaks(b) ?? {});
+/** Supports are chosen on their own row: a preset without supports matches whatever is chosen there. */
+const matches = (p: SliceTweaks, v: SliceTweaks) => same(p.supports ? p : { ...p, supports: v.supports }, v);
+/** A preset keeps the supports chosen, unless it sets its own. */
+const withPreset = (p: SliceTweaks, v: SliceTweaks): SliceTweaks => ({ ...(cleanTweaks(p) ?? {}), supports: p.supports ?? v.supports });
 
 /** Saved presets plus quick changes to layer height, walls, infill and brim, with supports always shown. */
 export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange: (t: SliceTweaks) => void }) {
@@ -62,17 +66,18 @@ export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange:
   }
 
   const set = (patch: Partial<SliceTweaks>) => onChange({ ...value, ...patch });
-  const chosen = presets.find((p) => same(p, value));
+  const chosen = presets.find((p) => matches(p, value));
   const changed = cleanTweaks(value);
+  const quality = cleanTweaks({ ...value, supports: undefined });
   return (
     <div className="field tweaks">
       <span>{tr("Quick settings")}</span>
       <div className="chips" role="group" aria-label={tr("Saved settings")}>
-        <button type="button" className="chip" aria-pressed={!changed} onClick={() => onChange({})}>
+        <button type="button" className="chip" aria-pressed={!quality} onClick={() => onChange({ supports: value.supports })}>
           {tr("As set up")}
         </button>
         {presets.map((p) => (
-          <button key={p.name} type="button" className="chip" aria-pressed={chosen?.name === p.name} onClick={() => onChange(cleanTweaks(p) ?? {})} title={describeTweaks(p)}>
+          <button key={p.name} type="button" className="chip" aria-pressed={chosen?.name === p.name} onClick={() => onChange(withPreset(p, value))} title={describeTweaks(p)}>
             {tr(p.name)}
           </button>
         ))}
