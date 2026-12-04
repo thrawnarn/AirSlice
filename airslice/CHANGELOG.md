@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5
+
+- Fixed: a 3MF without slicer settings, as CAD programs export it, made OrcaSlicer crash ("signal 11") while slicing. It now slices with the printer's default filament, or with the chosen tray's.
+- MCP: new tool `upload_file` makes a job from a file without slicing or printing it, so an assistant can upload a model, slice it and show time, weight and cost before anyone decides to print.
+
 ## 0.4.4
 
 - Fixed: a project made for another printer could fail with "G-code conflicts" when this printer's prime tower landed on a model. A prime tower the project's author turned off now stays off, and if the tower still collides AirSlice slices again without it (filament changes still purge into the chute).
