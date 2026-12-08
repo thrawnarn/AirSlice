@@ -11,6 +11,16 @@ import { FilamentNotices, useFilamentCheck } from "./FilamentCheck";
 import { FileRow, ModelPanel, SOURCE_NAMES, shortModel } from "./ModelView";
 import { QueueBoard } from "./Queue";
 
+// No `accept` on the file inputs: iOS turns the extensions into file types and
+// has none for STL, so the picker greys those files out. Filter here instead.
+const MODEL_EXTS = ["3mf", "stl", "obj", "step", "stp"];
+function modelFiles(list: FileList | null): File[] {
+  const files = Array.from(list ?? []);
+  const ok = files.filter((f) => MODEL_EXTS.includes(f.name.split(".").pop()?.toLowerCase() ?? ""));
+  for (const f of files) if (!ok.includes(f)) toast(tr("{0} isn't a 3MF, STL, OBJ or STEP file", [f.name]));
+  return ok;
+}
+
 const PlatePreview = lazy(() => import("./PlatePreview"));
 const LayerView = lazy(() => import("./LayerView"));
 
@@ -211,11 +221,10 @@ function Intake({ sharedLink, onSharedConsumed, openJob, defaultPrinter, printer
           <input
             ref={fileInput}
             type="file"
-            accept=".3mf,.stl,.obj,.step,.stp"
             hidden
             multiple
             onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
+              const files = modelFiles(e.target.files);
               e.target.value = "";
               if (files.length) void upload(files);
             }}
@@ -581,11 +590,10 @@ function AddModelSheet({ job, printer, onAdded, onClose }: { job: Job; printer: 
           <input
             ref={fileInput}
             type="file"
-            accept=".3mf,.stl,.obj,.step,.stp"
             hidden
             multiple
             onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
+              const files = modelFiles(e.target.files);
               e.target.value = "";
               if (files.length) addFiles(files);
             }}

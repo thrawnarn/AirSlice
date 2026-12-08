@@ -18,6 +18,7 @@ export const sv: Record<string, string> = {
   "≈\u00a0{0} for {1} copies": "≈\u00a0{0} för {1} kopior",
   "Choose files": "Välj filer",
   "Upload 3MF or STL files": "Ladda upp 3MF- eller STL-filer",
+  "{0} isn't a 3MF, STL, OBJ or STEP file": "{0} är inte en 3MF-, STL-, OBJ- eller STEP-fil",
   "Couldn't add {0}: {1}": "Kunde inte lägga till {0}: {1}",
   "Tap a file to choose its filament. That choice applies to that file only.": "Tryck på en fil för att välja dess filament. Valet gäller bara den filen.",
   "{0} g, shared": "{0} g, delas",
