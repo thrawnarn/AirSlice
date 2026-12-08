@@ -1,7 +1,7 @@
 // Minimal service worker: makes the app installable and keeps the shell
 // available when the server is briefly unreachable. API calls always go
 // to the network.
-const CACHE = "airslice-v1";
+const CACHE = "airslice-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "./manifest.webmanifest", "./icon-192.png"])));
@@ -22,8 +22,11 @@ self.addEventListener("fetch", (event) => {
   // the page's connect-src 'self' would block fetching them from here.
   if (req.method !== "GET" || url.origin !== location.origin || url.pathname.includes("/api/")) return;
   // Network first, cache as fallback.
+  // Always ask the server (no-cache revalidates): the page names the current
+  // build's scripts, and a stale copy kept an old build alive in the iPhone app.
+  const fresh = url.pathname.includes("/assets/") ? fetch(req) : fetch(req, { cache: "no-cache" });
   event.respondWith(
-    fetch(req)
+    fresh
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();

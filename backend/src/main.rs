@@ -137,6 +137,7 @@ async fn api_not_found() -> impl IntoResponse {
 
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let is_api = req.uri().path().contains("/api/");
+    let is_asset = req.uri().path().contains("/assets/");
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert("x-content-type-options", header::HeaderValue::from_static("nosniff"));
@@ -153,8 +154,18 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
              frame-ancestors 'self'",
         ),
     );
-    if is_api && !h.contains_key(header::CACHE_CONTROL) {
-        h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    if !h.contains_key(header::CACHE_CONTROL) {
+        // Without a Cache-Control the browser guesses how long to keep index.html
+        // (10 % of its age), and an installed iPhone app kept an old build for
+        // hours. Vite's assets have hashed names, so only they may be kept.
+        let v = if is_api {
+            "no-store"
+        } else if is_asset {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static(v));
     }
     res
 }
