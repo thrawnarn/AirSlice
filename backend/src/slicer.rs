@@ -531,6 +531,15 @@ impl Slicer {
         {
             set.push((PRIME_TOWER.to_string(), "0".to_string()));
         }
+        // A bare mesh (or a CAD 3MF without project settings) has no brim
+        // choice of its own, and Orca's default `auto_brim` then adds a 5 mm
+        // brim nobody asked for. Only the person's own choice adds one.
+        if process_path.is_some()
+            && !set.iter().any(|(k, _)| k == BRIM_TYPE)
+            && (!is_3mf(&input) || !crate::threemf::has_project_settings(&input))
+        {
+            set.push((BRIM_TYPE.to_string(), "no_brim".to_string()));
+        }
         if let Some(plate) = target {
             set.push((BED_TYPE.to_string(), plate));
         }
@@ -1035,6 +1044,7 @@ impl Transform {
 
 const BED_TYPE: &str = "curr_bed_type";
 const PRIME_TOWER: &str = "enable_prime_tower";
+const BRIM_TYPE: &str = "brim_type";
 /// Part of OrcaSlicer's error for G-code outside the bed.
 const TOWER_OFF_BED: &str = "unprintable area";
 /// Part of OrcaSlicer's error for paths that cross, usually the prime tower's.
