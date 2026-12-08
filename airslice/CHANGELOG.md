@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8
+
+- Fixed: an STL, or a 3MF without slicer settings, was printed with a 5 mm brim nobody chose, since OrcaSlicer's default adds one when it thinks the part needs it. These now get a brim only when you choose one; projects keep their own brim setting.
+- Fixed: on iPhone, STL files were greyed out in the file picker. All files can be picked now, and AirSlice checks the file type itself.
+- Fixed: the installed app could keep showing an old version after an update. Pages are now always checked for a newer version.
+
 ## 0.4.7
 
 - Fixed: picking a preset such as Strong cleared the chosen supports, and choosing supports unmarked the preset. Supports are now their own choice: they stay when you switch presets, unless a saved preset sets supports itself.
