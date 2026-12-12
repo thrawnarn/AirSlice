@@ -913,4 +913,13 @@ export const sv: Record<string, string> = {
   "Printed {0} times": "Utskriven {0} gånger",
   "Started outside AirSlice": "Startad utanför AirSlice",
   "Started outside AirSlice, on the printer or from another app. AirSlice keeps it in the history but has no file to print it again, and it only knows the filament used if a log said so.": "Startad utanför AirSlice, på skrivaren eller från en annan app. AirSlice sparar den i historiken men har ingen fil att skriva ut igen, och vet bara hur mycket filament som gick åt om en logg sa det.",
+  "The trays are matched again on {0}.": "Facken matchas om på {0}.",
+  "Saved for the queue": "Sparat i kön",
+  "Change plate or settings? This takes “{0}” out of the queue; add it again after slicing.": "Ändra platta eller inställningar? Då tas ”{0}” ur kön; lägg till den igen efter slicningen.",
+  "No printer of its type is free right now. Changes you make here are kept for when it starts.": "Ingen skrivare av den här typen är ledig just nu. Ändringar du gör här sparas tills den startar.",
+  "Save changes for the queue": "Spara ändringarna i kön",
+  "The trays changed since this was queued": "Facken har ändrats sedan den lades i kön",
+  "Check the trays below before you start.": "Kontrollera facken nedan innan du startar.",
+  "Start on {0}…": "Starta på {0}…",
+  "Start…": "Starta…",
 };

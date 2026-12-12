@@ -1271,13 +1271,28 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
   );
 }
 
+/** Free to take a print now: online, idle, plug not off. */
+function isFree(p: Printer) {
+  return p.status.connected && !isBusy(p.status) && p.power?.on !== false;
+}
+
 function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer[]; onChange: (j: Job) => void }) {
   const slice = job.slice!;
   const printer = printers.find((p) => p.id === slice.printer_id) ?? null;
   const trays: Tray[] = job.trays ?? [];
-  const [mapping, setMapping] = useState<number[] | null>(null);
+  // Queued: start from the trays and options saved with it; a person can change
+  // them here before starting (spools swapped since it was queued).
+  const queued = job.state === "queued" ? (job.queue ?? null) : null;
+  const [mapping, setMapping] = useState<number[] | null>(queued?.options.ams_mapping ?? null);
   const [mappingTouched, setMappingTouched] = useState(false);
-  const [opts, setOpts] = useState({ bed_leveling: true, flow_cali: true, timelapse: false });
+  const [opts, setOpts] = useState(
+    queued ? { bed_leveling: queued.options.bed_leveling, flow_cali: queued.options.flow_cali, timelapse: queued.options.timelapse } : { bed_leveling: true, flow_cali: true, timelapse: false },
+  );
+  const [optsTouched, setOptsTouched] = useState(false);
+  const setOpt = (o: typeof opts) => {
+    setOpts(o);
+    setOptsTouched(true);
+  };
   const [showTrays, setShowTrays] = useState(false);
   const plates = usePlates();
   const [busy, setBusy] = useState(false);
@@ -1353,7 +1368,27 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
   }
   // Offline, the suggestion only knows stale or no trays: unless a person
   // chose, let AirSlice match the trays once the printer is back.
-  const body = () => ({ ams_mapping: offline && !mappingTouched ? undefined : (mapping ?? undefined), ...opts, vibration_cali: true });
+  // A queued print without trays of its own keeps matching them at the start.
+  const auto = !mappingTouched && (offline || (queued != null && !queued.options.ams_mapping));
+  const body = () => ({ ams_mapping: auto ? undefined : (mapping ?? undefined), ...opts, vibration_cali: true });
+  const startQueued = (p: Printer) => {
+    const other = p.id !== slice.printer_id;
+    const ask = [tr("Start “{0}” on {1}? Make sure the build plate is clear.", [job.model_title, p.name])];
+    if (other) ask.push(tr("The trays are matched again on {0}.", [p.name]));
+    if (!window.confirm(ask.join("\n\n"))) return;
+    void run(() => api.post<Job>(`queue/${queued!.id}/start`, { printer_id: p.id, options: body() }), tr("Starting on {0}", [p.name]));
+  };
+  const saveQueued = () =>
+    run(async () => {
+      const j = await api.post<Job>(`queue/${queued!.id}/options`, body());
+      setMappingTouched(false);
+      setOptsTouched(false);
+      return j;
+    }, tr("Saved for the queue"));
+  const changeQueued = () => {
+    if (!window.confirm(tr("Change plate or settings? This takes “{0}” out of the queue; add it again after slicing.", [job.model_title]))) return;
+    void changeSettings();
+  };
   const start = () =>
     run(() => api.post<Job>(`jobs/${job.id}/print`, body()), offline ? tr("Will send when {0} is back", [printer?.name ?? tr("the printer")]) : tr("Sending to the printer"));
   const addToQueue = () => run(() => api.post<Job>(`jobs/${job.id}/queue`, body()), tr("Added to the queue"));
@@ -1531,19 +1566,32 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
 
       <div>
         <label className="check">
-          <input type="checkbox" checked={opts.bed_leveling} onChange={(e) => setOpts({ ...opts, bed_leveling: e.target.checked })} />
+          <input type="checkbox" checked={opts.bed_leveling} onChange={(e) => setOpt({ ...opts, bed_leveling: e.target.checked })} />
           <span>{tr("Bed levelling")}</span>
         </label>
         <label className="check">
-          <input type="checkbox" checked={opts.flow_cali} onChange={(e) => setOpts({ ...opts, flow_cali: e.target.checked })} />
+          <input type="checkbox" checked={opts.flow_cali} onChange={(e) => setOpt({ ...opts, flow_cali: e.target.checked })} />
           <span>{tr("Flow calibration")}</span>
         </label>
         <label className="check">
-          <input type="checkbox" checked={opts.timelapse} onChange={(e) => setOpts({ ...opts, timelapse: e.target.checked })} />
+          <input type="checkbox" checked={opts.timelapse} onChange={(e) => setOpt({ ...opts, timelapse: e.target.checked })} />
           <span>{tr("Record timelapse")}</span>
         </label>
       </div>
 
+      {queued ? (
+        <QueuedActions
+          job={job}
+          printers={printers}
+          busy={busy}
+          error={error}
+          dirty={mappingTouched || optsTouched}
+          onStart={startQueued}
+          onSave={() => void saveQueued()}
+          onChange={changeQueued}
+        />
+      ) : (
+        <>
       {printer && offline && (
         <Notice tone="warn">
           {tr("{0} is offline{1}.{2}", [printer.name, printer.status.last_error ? ` (${printer.status.last_error})` : "", waitMinutes ? tr(" AirSlice can send it as soon as the printer is back, for up to {0}.", [fmtWait(waitMinutes)]) : ""])}
@@ -1582,7 +1630,59 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
       <button className="btn ghost block" style={{ marginTop: 8 }} onClick={changeSettings} disabled={busy}>
         {tr("Change plate or settings")}
       </button>
+        </>
+      )}
     </section>
+  );
+}
+
+/** A queued print's buttons: start on a free printer of its type with the
+ * trays and options above, or save them for later. */
+function QueuedActions({
+  job,
+  printers,
+  busy,
+  error,
+  dirty,
+  onStart,
+  onSave,
+  onChange,
+}: {
+  job: Job;
+  printers: Printer[];
+  busy: boolean;
+  error: string | null;
+  dirty: boolean;
+  onStart: (p: Printer) => void;
+  onSave: () => void;
+  onChange: () => void;
+}) {
+  const own = printers.find((p) => p.id === job.slice?.printer_id) ?? null;
+  const profile = own?.machine_profile;
+  // Its own printer first, then any other free one of the same type.
+  const free = printers.filter((p) => p.machine_profile === profile && isFree(p)).sort((a, b) => (a.id === own?.id ? -1 : b.id === own?.id ? 1 : 0));
+  return (
+    <>
+      {free.length > 0 ? (
+        <Notice>{tr("Make sure the build plate is clear before you start.")}</Notice>
+      ) : (
+        <Notice>{tr("No printer of its type is free right now. Changes you make here are kept for when it starts.")}</Notice>
+      )}
+      {error && <Notice tone="err">{error}</Notice>}
+      {free.map((p, i) => (
+        <button key={p.id} className={i === 0 ? "btn go" : "btn block"} style={i ? { marginTop: 8 } : undefined} onClick={() => onStart(p)} disabled={busy}>
+          {tr("Start print on {0}", [p.name])}
+        </button>
+      ))}
+      {dirty && (
+        <button className="btn block" style={{ marginTop: 8 }} onClick={onSave} disabled={busy}>
+          {tr("Save changes for the queue")}
+        </button>
+      )}
+      <button className="btn ghost block" style={{ marginTop: 8 }} onClick={onChange} disabled={busy}>
+        {tr("Change plate or settings")}
+      </button>
+    </>
   );
 }
 
@@ -1762,40 +1862,21 @@ function Queued({ job, printers, onChange }: { job: Job; printers: Printer[]; on
     }
   }, 4000, !!printer);
 
-  const free = !!printer && printer.status.connected && !isBusy(printer.status);
-  const first = entry?.position === 1;
-  const filamentCheck = useFilamentCheck(job.id);
-
-  async function act(fn: () => Promise<Job>) {
-    setBusy(true);
-    setError(null);
-    try {
-      onChange(await fn());
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const changes = job.queue?.tray_changes ?? [];
 
   return (
     <section style={{ marginTop: 12 }}>
-      <Notice tone={free && first ? "warn" : ""}>
-        {tr("Queued on {0}{1}", [printer?.name ?? tr("the printer"), entry ? (entry.position === 1 ? tr(", next in line.") : tr(", number {0} in line.", [entry.position])) : "."])}
-        {free && first && ` ${tr("{0} is free. Clear the build plate, then start.", [printer!.name])}`}
-      </Notice>
-      {printer && <FilamentNotices check={filamentCheck} trays={loadedTrays(printer)} />}
-      {free && first && (
-        <>
-          <button
-            className="btn go"
-            disabled={busy}
-            onClick={() => act(() => api.post<Job>(`printers/${printer!.id}/start-next`))}
-          >
-            {tr("Plate is clear, start now")}
-          </button>
-        </>
+      <Notice>{tr("Queued on {0}{1}", [printer?.name ?? tr("the printer"), entry ? (entry.position === 1 ? tr(", next in line.") : tr(", number {0} in line.", [entry.position])) : "."])}</Notice>
+      {changes.length > 0 && (
+        <Notice tone="warn">
+          <b>{tr("The trays changed since this was queued")}</b>
+          {changes.map((c) => (
+            <div key={c}>{c}</div>
+          ))}
+          <div>{tr("Check the trays below before you start.")}</div>
+        </Notice>
       )}
+      {job.slice && <PrintOptions key={job.queue?.id} job={job} printers={printers} onChange={onChange} />}
       {error && <Notice tone="err">{error}</Notice>}
       <div className="row wrap" style={{ marginTop: 8 }}>
         <a className="btn grow" href="#/">

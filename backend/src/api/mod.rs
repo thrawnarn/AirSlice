@@ -89,6 +89,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/queue/{id}", delete(jobs::dequeue))
         .route("/queue/{id}/move", post(jobs::move_item))
         .route("/queue/{id}/start", post(jobs::start_queued))
+        .route("/queue/{id}/options", post(jobs::queue_options))
         .route("/queue/{id}/reslice", post(jobs::reslice_queued))
         .route("/printers/{id}/start-next", post(jobs::start_next))
         .route("/printers/{id}/tray-filaments", get(printers::tray_filaments))

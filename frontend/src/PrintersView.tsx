@@ -553,7 +553,7 @@ function PrinterCard({
       )}
       {showTrays && <TraysSheet printer={printer} onClose={() => setShowTrays(false)} />}
 
-      {queue.length > 0 && <QueuePanel printer={printer} queue={queue} reload={reload} />}
+      {queue.length > 0 && <QueuePanel printer={printer} queue={queue} />}
 
       <p className="faint small" style={{ margin: "14px 0 0" }}>
         {printer.host}
@@ -566,10 +566,9 @@ function PrinterCard({
   );
 }
 
-/** What's next for this printer's type: one line, started from here; the
+/** What's next for this printer's type: one line, opened from here to start; the
  * whole queue (order, removing) is on the print page. */
-function QueuePanel({ printer, queue, reload }: { printer: Printer; queue: QueueEntry[]; reload: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
+function QueuePanel({ printer, queue }: { printer: Printer; queue: QueueEntry[] }) {
   const free = printer.status.connected && !isBusy(printer.status);
   const next = queue[0];
   const name = next.plate_label ? `${next.title}, ${next.plate_label}` : next.title;
@@ -577,18 +576,9 @@ function QueuePanel({ printer, queue, reload }: { printer: Printer; queue: Queue
   const check = useFilamentCheck(next.job_id);
   const warnings = filamentWarnings(check, loadedTrays(printer));
 
-  async function start() {
-    if (!window.confirm([tr("Start “{0}” on {1}? Make sure the build plate is clear.", [name, printer.name]), ...warnings].join("\n\n"))) return;
-    setBusy(true);
-    try {
-      await api.post(`printers/${printer.id}/start-next`);
-      toast(tr("Starting the next print"));
-      await reload();
-    } catch (e) {
-      toast((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+  // Opens the print, where its trays and options are checked before it starts.
+  function start() {
+    location.hash = `#/job/${next.job_id}`;
   }
 
   return (
@@ -615,8 +605,8 @@ function QueuePanel({ printer, queue, reload }: { printer: Printer; queue: Queue
         </span>
       </a>
       {free && (
-        <button className="btn small primary" disabled={busy || !next.filament_ok} onClick={start}>
-          {tr("Start")}
+        <button className="btn small primary" onClick={start}>
+          {tr("Start…")}
         </button>
       )}
       {queue.length > 1 && (

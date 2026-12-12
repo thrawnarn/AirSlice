@@ -99,12 +99,34 @@ pub struct JobView {
     /// Sent to the printer: the next plate of the file nobody printed or queued.
     #[serde(skip_serializing_if = "Option::is_none")]
     next_plate: Option<crate::models::PlateInfo>,
+    /// Queued: its queue entry, with what changed in its trays since they were chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<QueuedInfo>,
+}
+
+#[derive(Serialize)]
+pub struct QueuedInfo {
+    id: String,
+    printer_id: String,
+    options: crate::models::PrintOptions,
+    tray_changes: Vec<String>,
 }
 
 async fn view(state: &Shared, job: Job) -> JobView {
     let (mut suggestion, mut trays) = (None, None);
-    if let (Some(slice), JobState::Sliced) = (&job.slice, job.state) {
+    let mut queue = None;
+    if let (Some(slice), JobState::Sliced | JobState::Queued) = (&job.slice, job.state) {
         let status = state.printers.status(&slice.printer_id).await;
+        if job.state == JobState::Queued
+            && let Some(item) = state.store.read(|d| d.queue.iter().find(|q| q.job_id == job.id).cloned()).await
+        {
+            queue = Some(QueuedInfo {
+                tray_changes: jobs::trays_changed(&item, &status),
+                id: item.id,
+                printer_id: item.printer_id,
+                options: item.options,
+            });
+        }
         suggestion = Some(mapping::suggest_with(
             &slice.filaments,
             slice.filament_slots,
@@ -127,15 +149,9 @@ async fn view(state: &Shared, job: Job) -> JobView {
     let (mut spools, mut cost_estimate) = (None, None);
     if let (Some(slice), JobState::Sliced | JobState::Queued | JobState::Started) = (&job.slice, job.state) {
         let printer_spools = crate::spoolman::for_printer(state, &slice.printer_id).await;
-        let mut mapping = job.print.as_ref().map(|p| p.ams_mapping.clone()).or_else(|| suggestion.as_ref().map(|s| s.ams_mapping.clone()));
-        if mapping.is_none() && job.state == JobState::Queued {
-            // Queued: the trays a person chose, else what it would print from now.
-            mapping = state.store.read(|d| d.queue.iter().find(|q| q.job_id == job.id).and_then(|q| q.options.ams_mapping.clone())).await;
-            if mapping.is_none() {
-                let status = state.printers.status(&slice.printer_id).await;
-                mapping = Some(mapping::suggest_with(&slice.filaments, slice.filament_slots, &status, slice.preferred_trays.as_deref().unwrap_or(&[])).ams_mapping);
-            }
-        }
+        // Queued: the trays a person chose, else what it would print from now.
+        let chosen = queue.as_ref().and_then(|q| q.options.ams_mapping.clone());
+        let mapping = job.print.as_ref().map(|p| p.ams_mapping.clone()).or(chosen).or_else(|| suggestion.as_ref().map(|s| s.ams_mapping.clone()));
         let mapping = mapping.unwrap_or_default();
         let costs = state.store.read(|d| d.cost.clone()).await;
         // Filament without a tray is priced at the general price, not left out.
@@ -148,7 +164,7 @@ async fn view(state: &Shared, job: Job) -> JobView {
         }
     }
     let next_plate = jobs::next_plate(state, &job).await;
-    JobView { job, suggestion, trays, progress, live, spools, cost_estimate, next_plate }
+    JobView { job, suggestion, trays, progress, live, spools, cost_estimate, next_plate, queue }
 }
 
 #[derive(Deserialize)]
@@ -496,7 +512,18 @@ pub async fn queue(State(state): State<Shared>, Query(q): Query<QueueQuery>) -> 
             .await;
         let Some(slice) = slice else { continue };
         let mapping = match explicit {
-            Some(m) => m,
+            Some(m) => {
+                if !statuses.contains_key(&v.printer_id) {
+                    statuses.insert(v.printer_id.clone(), state.printers.status(&v.printer_id).await);
+                }
+                let item = state.store.read(|d| d.queue.iter().find(|q| q.id == v.id).cloned()).await;
+                let changed = item.map(|i| jobs::trays_changed(&i, &statuses[&v.printer_id])).unwrap_or_default();
+                if !changed.is_empty() {
+                    v.filament_ok = false;
+                    v.filament_warnings = changed;
+                }
+                m
+            }
             None => {
                 if !statuses.contains_key(&v.printer_id) {
                     statuses.insert(v.printer_id.clone(), state.printers.status(&v.printer_id).await);
@@ -548,11 +575,20 @@ pub async fn move_item(
 #[derive(Deserialize)]
 pub struct StartBody {
     printer_id: String,
+    /// Trays and print options checked on the print's page just now.
+    #[serde(default)]
+    options: Option<crate::models::PrintOptions>,
 }
 
 /// Start a queued print on a printer of its type.
 pub async fn start_queued(State(state): State<Shared>, Path(id): Path<String>, Json(body): Json<StartBody>) -> ApiResult<Json<JobView>> {
-    let job = jobs::start_queued(&state, &id, &body.printer_id).await.map_err(bad)?;
+    let job = jobs::start_queued(&state, &id, &body.printer_id, body.options).await.map_err(bad)?;
+    Ok(Json(view(&state, job).await))
+}
+
+/// Change a queued print's trays and print options, keeping its place.
+pub async fn queue_options(State(state): State<Shared>, Path(id): Path<String>, Json(opts): Json<crate::models::PrintOptions>) -> ApiResult<Json<JobView>> {
+    let job = jobs::set_queue_options(&state, &id, opts).await.map_err(bad)?;
     Ok(Json(view(&state, job).await))
 }
 

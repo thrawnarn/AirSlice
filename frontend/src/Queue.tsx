@@ -119,12 +119,12 @@ export function QueueBoard({ printers }: { printers: Printer[] | null }) {
                           key={p.id}
                           className="btn small primary"
                           disabled={busy}
+                          // Opens the print: trays and options are checked there before it starts.
                           onClick={() => {
-                            if (!window.confirm(tr("Start “{0}” on {1}? Make sure the build plate is clear.", [q.title, p.name]))) return;
-                            void act(() => api.post(`queue/${q.id}/start`, { printer_id: p.id }), tr("Starting on {0}", [p.name]));
+                            location.hash = `#/job/${q.job_id}`;
                           }}
                         >
-                          {tr("Start on {0}", [p.name])}
+                          {tr("Start on {0}…", [p.name])}
                         </button>
                       ))}
                       {!q.presliced &&

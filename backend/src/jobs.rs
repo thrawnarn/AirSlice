@@ -3,7 +3,7 @@
 use crate::{
     models::{
         PrintOutcome,
-        ExtraChoice, SlicedFile, FilamentInfo, Inspection, Job, JobState, MeshTransform, ModelFile, PlateExtra, PlateInfo, PrintOptions, PrintStart, Printer, QueueItem,
+        ExtraChoice, SlicedFile, FilamentInfo, Inspection, Job, JobState, MeshTransform, ModelFile, PlateExtra, PlateInfo, PrintOptions, PrintStart, Printer, QueueItem, TrayLook,
         ResolvedModel, SliceOptions, SliceOutcome, Source, now,
     },
     printer::{ftp, mapping},
@@ -1035,7 +1035,14 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         })
         .collect();
 
-    remove_from_queue(state, id).await?;
+    // Sliced again from its page for the same printer (other trays), a queued
+    // print keeps its place; for another printer it leaves this queue.
+    let keep_place = job.state == JobState::Queued
+        && !job.auto_queue
+        && state.store.read(|d| d.queue.iter().any(|q| q.job_id == id && q.printer_id == printer.id)).await;
+    if !keep_place {
+        remove_from_queue(state, id).await?;
+    }
     let job = update_job(state, id, |j| {
         j.state = JobState::Slicing;
         j.error = None;
@@ -1066,6 +1073,8 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         if let Err(e) = run_slice(&st, &id, &input, &printer, plate, plan, &filaments, bed_type.as_deref(), keep, expected_objects, tweaks, &slice_extras, &merge, &also_plates).await {
             fail(&st, &id, &e).await;
             let _ = update_job(&st, &id, |j| j.auto_queue = false).await;
+            // A queued print that kept its place while slicing leaves the queue.
+            let _ = remove_from_queue(&st, &id).await;
             return;
         }
         let _ = update_job(&st, &id, |j| {
@@ -1081,6 +1090,30 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
             }
         })
         .await;
+        // A queued print sliced again (other trays on its page) keeps its
+        // place in the queue, with the trays it was sliced for.
+        let status = st.printers.status(&printer.id).await;
+        let chosen = tray_looks(preferred_trays.as_deref(), &status);
+        let requeued = st
+            .store
+            .update(|d| {
+                let Some(q) = d.queue.iter_mut().find(|q| q.job_id == id) else { return false };
+                if let Some(t) = &preferred_trays {
+                    q.options.ams_mapping = Some(t.clone());
+                    q.chosen = chosen;
+                }
+                true
+            })
+            .await
+            .unwrap_or(false);
+        if requeued {
+            let _ = update_job(&st, &id, |j| {
+                j.state = JobState::Queued;
+                j.push_log("Back in its place in the queue");
+            })
+            .await;
+            return;
+        }
         let Some(job) = get_job(&st, &id).await else { return };
         crate::events::sliced(&st, &job).await;
         if job.auto_queue {
@@ -1870,6 +1903,90 @@ fn check_mapping(slice: &SliceOutcome, m: &[i32]) -> anyhow::Result<()> {
 
 // ------------------------------------------------------------------ queue
 
+/// The chosen trays as they are now (material and colour).
+pub fn tray_looks(mapping: Option<&[i32]>, status: &crate::printer::status::StatusView) -> Vec<TrayLook> {
+    let Some(m) = mapping else { return vec![] };
+    let mut ids: Vec<i32> = m.iter().copied().filter(|t| *t >= 0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let trays = status.usable_trays();
+    ids.into_iter()
+        .filter_map(|id| trays.iter().find(|t| t.id == id).map(|t| TrayLook { tray: id, kind: t.kind.clone(), color: t.color.clone() }))
+        .collect()
+}
+
+/// "#c12e1fff" and "#C12E1F" are the same colour.
+fn same_color(a: &str, b: &str) -> bool {
+    let norm = |c: &str| {
+        let c = c.trim_start_matches('#').to_ascii_uppercase();
+        if c.len() == 8 { c[..6].to_string() } else { c }
+    };
+    norm(a) == norm(b)
+}
+
+fn color_name(hex: &str) -> &'static str {
+    let six: String = hex.trim_start_matches('#').chars().take(6).collect();
+    crate::colors::name(&format!("#{six}"))
+}
+
+/// What changed in the chosen trays since they were chosen: one line per tray.
+/// Empty when they hold what they held, or when the printer reports no trays.
+pub fn trays_changed(item: &QueueItem, status: &crate::printer::status::StatusView) -> Vec<String> {
+    if !status.connected || (status.trays.is_empty() && status.external.is_none()) {
+        return vec![];
+    }
+    let trays = status.usable_trays();
+    item.chosen
+        .iter()
+        .filter_map(|was| {
+            let now = trays.iter().find(|t| t.id == was.tray);
+            let label = |l: String| {
+                let mut c = l.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            };
+            match now {
+                None => Some(format!("{} held {} {} and is empty now.", label(tray_label(was.tray, status)), color_name(&was.color), was.kind)),
+                Some(t) if !t.kind.eq_ignore_ascii_case(&was.kind) || !same_color(&t.color, &was.color) => Some(format!(
+                    "{} held {} {} and now holds {} {}.",
+                    label(t.label()),
+                    color_name(&was.color),
+                    was.kind,
+                    color_name(&t.color),
+                    t.kind
+                )),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn tray_label(id: i32, status: &crate::printer::status::StatusView) -> String {
+    status.trays.iter().chain(status.external.iter()).find(|t| t.id == id).map(|t| t.label()).unwrap_or_else(|| format!("tray {}", id + 1))
+}
+
+/// Change a queued print's trays and print options (from its page), keeping
+/// its place in the queue.
+pub async fn set_queue_options(state: &Shared, item_id: &str, opts: PrintOptions) -> anyhow::Result<Job> {
+    let item = state.store.read(|d| d.queue.iter().find(|q| q.id == item_id).cloned()).await.ok_or_else(|| anyhow!("not in the queue"))?;
+    let job = get_job(state, &item.job_id).await.ok_or_else(|| anyhow!("queued job is gone"))?;
+    let slice = job.slice.clone().ok_or_else(|| anyhow!("“{}” isn't sliced", job.model_title))?;
+    if let Some(m) = &opts.ams_mapping {
+        check_mapping(&slice, m)?;
+    }
+    let status = state.printers.status(&item.printer_id).await;
+    let chosen = tray_looks(opts.ams_mapping.as_deref(), &status);
+    state
+        .store
+        .update(|d| {
+            if let Some(q) = d.queue.iter_mut().find(|q| q.id == item_id) {
+                q.options = opts;
+                q.chosen = chosen;
+            }
+        })
+        .await?;
+    update_job(state, &item.job_id, |j| j.push_log("Changed trays or print options in the queue")).await
+}
+
 /// Remove a job's queue entries; a queued job goes back to "sliced".
 async fn remove_from_queue(state: &Shared, job_id: &str) -> anyhow::Result<()> {
     state
@@ -1894,10 +2011,12 @@ pub async fn enqueue(state: &Shared, id: &str, opts: PrintOptions) -> anyhow::Re
         check_mapping(&slice, m)?;
     }
     let printer = find_printer(state, Some(&slice.printer_id)).await?;
+    let status = state.printers.status(&printer.id).await;
     let item = QueueItem {
         id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
         job_id: id.to_string(),
         printer_id: printer.id.clone(),
+        chosen: tray_looks(opts.ams_mapping.as_deref(), &status),
         options: opts,
         added_at: now(),
     };
@@ -1964,15 +2083,24 @@ pub async fn start_next(state: &Shared, printer_id: &str) -> anyhow::Result<Job>
         })
         .await
         .ok_or_else(|| anyhow!("nothing is queued for this type of printer"))?;
-    start_queued(state, &item, printer_id).await
+    start_queued(state, &item, printer_id, None).await
 }
 
 /// Start a queued print on a printer of the type it was sliced for (the
 /// one it was queued on, or any other that is free). Moving it there keeps
 /// the slice; trays are matched again on the new printer.
-pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str) -> anyhow::Result<Job> {
+/// `options` are the trays and print options a person just checked on the
+/// print's page; without them the ones saved in the queue are used, as long as
+/// those trays still hold what they held when they were chosen.
+pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str, options: Option<PrintOptions>) -> anyhow::Result<Job> {
     let (item, printers) = state.store.read(|d| (d.queue.iter().find(|q| q.id == item_id).cloned(), d.printers.clone())).await;
     let mut item = item.ok_or_else(|| anyhow!("not in the queue"))?;
+    let reviewed = options.is_some();
+    if let Some(o) = options {
+        // Trays picked on the page are the queued printer's.
+        item.options = PrintOptions { ams_mapping: o.ams_mapping.filter(|_| item.printer_id == printer_id), ..o };
+        item.chosen.clear();
+    }
     let target = printers.iter().find(|p| p.id == printer_id).cloned().ok_or_else(|| anyhow!("printer not found"))?;
     let job = get_job(state, &item.job_id).await.ok_or_else(|| anyhow!("queued job is gone"))?;
     let slice = job.slice.clone().ok_or_else(|| anyhow!("“{}” isn't sliced", job.model_title))?;
@@ -1991,6 +2119,7 @@ pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str) -> an
         let (from, to) = (item.printer_id.clone(), target.id.clone());
         // Trays chosen on the other printer mean nothing here.
         item.options.ams_mapping = None;
+        item.chosen.clear();
         let opts = item.options.clone();
         state
             .store
@@ -1998,6 +2127,7 @@ pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str) -> an
                 if let Some(q) = d.queue.iter_mut().find(|q| q.id == item_id) {
                     q.printer_id = to.clone();
                     q.options = opts;
+                    q.chosen.clear();
                 }
             })
             .await?;
@@ -2009,6 +2139,15 @@ pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str) -> an
             j.push_log(format!("Moved from {from_name} to {}", target.name));
         })
         .await?;
+    }
+    // Trays chosen earlier: a spool swapped since then would print in the
+    // wrong colour, so a person looks again first.
+    if !reviewed && item.options.ams_mapping.is_some() {
+        let status = state.printers.status(&target.id).await;
+        let changed = trays_changed(&item, &status);
+        if !changed.is_empty() {
+            bail!("The trays for “{}” changed since it was queued: {} Open it to check the trays.", job.model_title, changed.join(" "));
+        }
     }
     // Without a mapping chosen by a person, only start when the loaded
     // filament matches what the job needs.
@@ -2398,6 +2537,28 @@ mod tests {
 
     use super::*;
     use crate::models::FtpDataMode;
+
+    #[test]
+    fn notices_trays_swapped_after_queueing() {
+        use crate::printer::status::{StatusView, Tray};
+        let tray = |id: i32, kind: &str, color: &str| Tray { id, ams: Some(0), slot: Some(id as u32), kind: kind.into(), color: color.into(), ..Default::default() };
+        let status = |trays: Vec<Tray>| StatusView { connected: true, trays, ..Default::default() };
+        let before = status(vec![tray(0, "PLA", "#FFFFFF"), tray(1, "PLA", "#C12E1F")]);
+        let chosen = tray_looks(Some(&[1, 0, -1]), &before);
+        assert_eq!(chosen.len(), 2);
+        let item = QueueItem { id: "q".into(), job_id: "j".into(), printer_id: "p".into(), options: PrintOptions::default(), added_at: 0, chosen };
+        assert!(trays_changed(&item, &before).is_empty());
+        // Same colour written another way: no change.
+        assert!(trays_changed(&item, &status(vec![tray(0, "PLA", "#ffffffff"), tray(1, "PLA", "#C12E1F")])).is_empty());
+        // Red swapped for blue in A2, A1 emptied.
+        let after = status(vec![tray(0, "", ""), tray(1, "PLA", "#0A2CA5")]);
+        let changed = trays_changed(&item, &after);
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(changed.iter().any(|c| c.starts_with("AMS A2 held red PLA and now holds blue PLA")), "{changed:?}");
+        assert!(changed.iter().any(|c| c.starts_with("AMS A1 held white PLA and is empty")), "{changed:?}");
+        // Offline printers report no trays: nothing to say yet.
+        assert!(trays_changed(&item, &StatusView::default()).is_empty());
+    }
 
     #[test]
     fn trims_the_picture_cache_oldest_first() {

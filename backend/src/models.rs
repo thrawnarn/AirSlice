@@ -783,6 +783,18 @@ pub struct QueueItem {
     pub printer_id: String,
     pub options: PrintOptions,
     pub added_at: i64,
+    /// What the chosen trays held when they were chosen, so a spool swapped
+    /// before the start is noticed instead of printed in the wrong colour.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<TrayLook>,
+}
+
+/// One chosen tray as it was: material and colour.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrayLook {
+    pub tray: i32,
+    pub kind: String,
+    pub color: String,
 }
 
 /// Options the user picks before slicing. Also used by quick-print.

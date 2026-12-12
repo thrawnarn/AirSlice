@@ -202,6 +202,21 @@ export interface MeshTransform {
   auto_orient?: boolean;
 }
 
+export interface QueuedPrintOptions {
+  ams_mapping: number[] | null;
+  bed_leveling: boolean;
+  timelapse: boolean;
+  flow_cali: boolean;
+  vibration_cali: boolean;
+}
+
+export interface QueuedInfo {
+  id: string;
+  printer_id: string;
+  options: QueuedPrintOptions;
+  tray_changes: string[];
+}
+
 export interface QueueEntry {
   id: string;
   job_id: string;
@@ -317,6 +332,8 @@ export interface Job {
   /** Spoolman spools in the printer's trays (tray id -> spool). */
   spools?: Record<string, Spool> | null;
   cost_estimate?: Cost | null;
+  /** Queued: its queue entry, and what changed in its trays since they were chosen. */
+  queue?: QueuedInfo | null;
   cost?: Cost | null;
   /** Downloaded and sliced files were removed to save space. */
   files_removed?: boolean;
