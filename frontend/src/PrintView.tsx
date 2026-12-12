@@ -1426,21 +1426,26 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
     if (!file.id) for (const x of files) if (x.id && x.slots.includes(slot)) extraTrays[x.id] = mapping?.[slot - 1] ?? -1;
     void sliceForTrays(next, extraTrays);
   }
+  // The project's own filament colours, by slot; added models' slots come after them.
+  const modelColor = (slot: number) => (job.inspection?.kind === "mesh" ? null : job.inspection?.filaments?.[slot - 1]?.color || null);
   const filamentRows = (file: SlicedFile) => (
     <ul className="mapping" style={{ padding: 0, margin: 0 }}>
       {used.filter((f) => file.slots.includes(f.id)).map((f) => {
         const t = trayFor(f.id);
         const shared = files.some((x) => x !== file && x.slots.includes(f.id));
+        // The model's own colour: a slice made with chosen trays carries the
+        // tray's colour instead, which hides what the filament was meant to be.
+        const own = modelColor(f.id) ?? f.color;
         return (
           <li key={f.id} className="map-row">
             <div className="row" style={{ gap: 8 }}>
-              <Spool color={f.color} size={36} label={tr("Model filament {0}: {1}", [f.id, f.type])} />
+              <Spool color={own} size={36} label={tr("Model filament {0}: {1}", [f.id, f.type])} />
               <div>
                 <div style={{ fontWeight: 620 }}>{f.type || "Filament"}</div>
                 <div className="faint num">{shared ? tr("{0} g, shared", [f.used_g.toFixed(1)]) : `${f.used_g.toFixed(1)} g`}</div>
               </div>
             </div>
-            <div className="map-wire" style={{ ["--from" as string]: f.color, ["--to" as string]: t?.color || "var(--line)" }} />
+            <div className="map-wire" style={{ ["--from" as string]: own, ["--to" as string]: t?.color || "var(--line)" }} />
             <div className="map-pick">
               <TrayPicker
                 title={tr("Tray for filament {0} ({1})", [f.id, f.type])}
