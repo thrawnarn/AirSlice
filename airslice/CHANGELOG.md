@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.9
+
+- Fixed: a project made for another printer (for example a P1P profile printed on a P1S) lost the settings its author had changed, such as supports turned on and tuned to come off easily, or extra walls. They're kept now; your own quick settings still come first, and a different layer height preset keeps its own layer height.
+
 ## 0.4.8
 
 - Fixed: an STL, or a 3MF without slicer settings, was printed with a 5 mm brim nobody chose, since OrcaSlicer's default adds one when it thinks the part needs it. These now get a brim only when you choose one; projects keep their own brim setting.
