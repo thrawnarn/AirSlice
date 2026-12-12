@@ -400,6 +400,11 @@ screenshots).
   `needs_support` when one asks to "enable support". The sliced page offers `POST jobs/{id}/slice-with-supports`
   (same options, `tweaks.supports` tree); an `auto` job (print_file) isn't started when it needs supports and none were
   chosen. Bare meshes are auto-oriented first, so a T-shape gets flipped and needs none; test with a 3D cross.
+- A project made for another printer (`jobs::plan` → `Plan::Printer`, e.g. a P1P file on a P1S) is sliced with this printer's
+  process profile, which replaces every process setting. `slicer.rs` carries the keys the author changed
+  (`different_settings_to_system[0]`, `threemf::changed_process_settings`) into process.json (`carry_over`): quick settings win,
+  `layer_height`/`initial_layer_print_height` only when the chosen preset has the project's name before ` @`. Before
+  2026-12-12 a "supports already set up" MakerWorld profile came out with no supports and the needs-support warning.
 - AirSlice must work without Home Assistant: HA features (notifications, HA camera)
   are optional and explain what to set up when HA isn't reachable.
 - HMS texts (`printer/hms.rs`): Bambu's `e.bambulab.com/query.php?lang=en|sv`

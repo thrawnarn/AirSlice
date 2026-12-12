@@ -387,6 +387,27 @@ pub fn project_setting(path: &Path, key: &str) -> Option<String> {
     json_list(&v, key).into_iter().next().filter(|s| !s.is_empty())
 }
 
+/// The process settings the project's author changed from the system preset
+/// (the first entry of `different_settings_to_system`), with the project's
+/// values, plus the preset they were made from (`print_settings_id`).
+pub fn changed_process_settings(path: &Path) -> (Vec<(String, serde_json::Value)>, Option<String>) {
+    let Ok(mut zip) = open(path) else { return (vec![], None) };
+    let Some(v) = read_text(&mut zip, PROJECT_SETTINGS).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+        return (vec![], None);
+    };
+    (changed_process_from(&v), json_list(&v, "print_settings_id").into_iter().next().filter(|s| !s.is_empty()))
+}
+
+fn changed_process_from(v: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    let process = json_list(v, "different_settings_to_system").into_iter().next().unwrap_or_default();
+    process
+        .split(';')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .filter_map(|k| v.get(k).map(|val| (k.to_string(), val.clone())))
+        .collect()
+}
+
 /// Copies the project at `src` to `dest` with project settings changed:
 /// `drop` keys are removed (also from per-object overrides) so the slicer
 /// falls back to its own defaults, `set` keys get a new value. Every other
@@ -744,6 +765,17 @@ pub mod tests {
         read_text(&mut open(path).unwrap(), name).unwrap()
     }
 
+
+    #[test]
+    fn reads_the_authors_process_changes() {
+        let v = serde_json::json!({
+            "different_settings_to_system": ["enable_support;wall_loops;missing", "", "printer_key"],
+            "enable_support": "1", "wall_loops": "3", "sparse_infill_density": "15%"
+        });
+        let got: Vec<String> = changed_process_from(&v).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(got, ["enable_support", "wall_loops"]);
+        assert!(changed_process_from(&serde_json::json!({})).is_empty());
+    }
     #[test]
     fn single_plate_keeps_one_plate_and_adds_filaments() {
         let dir = std::env::temp_dir().join(format!("as-3mf-{}", uuid::Uuid::new_v4()));

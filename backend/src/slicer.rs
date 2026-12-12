@@ -522,6 +522,20 @@ impl Slicer {
             }),
         };
         let mut set: Vec<(String, String)> = req.overrides.to_vec();
+        // A process profile replaces all of a project's process settings, so a
+        // project made for another printer lost what its author changed (e.g.
+        // supports on, tuned for easy removal). Keep those, as Bambu Studio does
+        // when the printer changes; the person's own quick settings still win.
+        let mut carried: Vec<String> = Vec::new();
+        if let (Some(p), true) = (&process_path, is_3mf(&input)) {
+            let (changed, preset) = crate::threemf::changed_process_settings(&input);
+            let keep = carry_over(changed, preset.as_deref(), req.process, &set);
+            if !keep.is_empty() {
+                carried = keep.iter().map(|(k, _)| k.clone()).collect();
+                set_json_values(p, &keep).await?;
+                notes.push(format!("kept the project's own settings: {}", carried.join(", ")));
+            }
+        }
         // The process profile turns the prime tower on even where the project's
         // author turned it off, and their models may stand where it would go.
         if process_path.is_some()
@@ -648,6 +662,13 @@ impl Slicer {
         if run.error.is_some() && is_3mf(&input) {
             let keys = crate::threemf::rejected_settings(&run.text);
             if !keys.is_empty() {
+                // Values carried into process.json are refused there too.
+                if let Some(p) = &process_path {
+                    let back: Vec<&String> = keys.iter().filter(|k| carried.contains(k)).collect();
+                    if !back.is_empty() {
+                        remove_json_settings(p, &back).await?;
+                    }
+                }
                 let fixed = req.work_dir.join("input-orca.3mf");
                 let (src, dest, k) = (input.clone(), fixed.clone(), keys.clone());
                 tokio::task::spawn_blocking(move || crate::threemf::edit_settings(&src, &dest, &k, &[])).await??;
@@ -1089,6 +1110,45 @@ fn json_setting(bytes: &[u8], key: &str) -> Option<String> {
     first_string(serde_json::from_slice::<Value>(bytes).ok()?.get(key))
 }
 
+/// Layer heights belong to the preset: they're only carried when the chosen
+/// process is the project's own preset (for another printer).
+const PRESET_KEYS: [&str; 2] = ["layer_height", "initial_layer_print_height"];
+
+/// The project's changed process settings worth carrying into the chosen
+/// process profile: not the ones the person set, not layer heights when they
+/// picked another preset than the project's.
+fn carry_over(changed: Vec<(String, Value)>, project_preset: Option<&str>, chosen: Option<&str>, set: &[(String, String)]) -> Vec<(String, Value)> {
+    let base = |n: &str| n.split(" @").next().unwrap_or(n).trim().to_lowercase();
+    let same_preset = matches!((project_preset, chosen), (Some(a), Some(b)) if base(a) == base(b));
+    changed
+        .into_iter()
+        .filter(|(k, _)| !set.iter().any(|(s, _)| s == k))
+        .filter(|(k, _)| same_preset || !PRESET_KEYS.contains(&k.as_str()))
+        .collect()
+}
+
+async fn set_json_values(path: &Path, values: &[(String, Value)]) -> anyhow::Result<()> {
+    let mut v: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    if let Some(map) = v.as_object_mut() {
+        for (k, val) in values {
+            map.insert(k.clone(), val.clone());
+        }
+    }
+    tokio::fs::write(path, serde_json::to_vec_pretty(&v)?).await?;
+    Ok(())
+}
+
+async fn remove_json_settings(path: &Path, keys: &[&String]) -> anyhow::Result<()> {
+    let mut v: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    if let Some(map) = v.as_object_mut() {
+        for k in keys {
+            map.remove(k.as_str());
+        }
+    }
+    tokio::fs::write(path, serde_json::to_vec_pretty(&v)?).await?;
+    Ok(())
+}
+
 async fn set_json_setting(path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
     let mut v: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
     if let Some(map) = v.as_object_mut() {
@@ -1102,6 +1162,24 @@ async fn set_json_setting(path: &Path, key: &str, value: &str) -> anyhow::Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn carries_the_authors_changes() {
+        let changed = vec![
+            ("enable_support".to_string(), json!("1")),
+            ("wall_loops".to_string(), json!("3")),
+            ("layer_height".to_string(), json!("0.16")),
+        ];
+        let keys = |v: Vec<(String, Value)>| v.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        // Same preset, another printer: everything, unless the person set it.
+        let set = vec![("wall_loops".to_string(), "2".to_string())];
+        assert_eq!(
+            keys(carry_over(changed.clone(), Some("0.20mm Standard @BBL P1P"), Some("0.20mm Standard @BBL X1C"), &set)),
+            ["enable_support", "layer_height"]
+        );
+        // Another preset chosen: its layer height stays.
+        assert_eq!(keys(carry_over(changed, Some("0.20mm Standard @BBL P1P"), Some("0.12mm Fine @BBL X1C"), &[])), ["enable_support", "wall_loops"]);
+    }
 
     #[test]
     fn reads_result_json() {
