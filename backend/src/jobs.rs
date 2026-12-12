@@ -230,7 +230,11 @@ pub async fn recover(state: &Shared) -> anyhow::Result<()> {
         .update(|d| {
             for j in d.jobs.iter_mut().filter(|j| j.state.is_busy() && j.state != JobState::Waiting) {
                 j.fail("interrupted by a restart — try again");
+                j.auto_queue = false;
             }
+            // Places held while slicing: the slicing is gone with the restart.
+            let jobs = &d.jobs;
+            d.queue.retain(|q| jobs.iter().any(|j| j.id == q.job_id && matches!(j.state, JobState::Queued | JobState::Sliced)));
             // Covers saved by pre-alpha builds point at MakerWorld originals browsers won't show.
             for j in d.jobs.iter_mut() {
                 if let Some(c) = j.model_cover.take() {
@@ -1061,6 +1065,26 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         });
     })
     .await?;
+    // Going in the queue once sliced: it holds its place there already, so it
+    // shows (and can be moved or removed) while it slices.
+    if job.auto_queue {
+        let (job_id, printer_id) = (id.to_string(), printer.id.clone());
+        state
+            .store
+            .update(|d| {
+                if !d.queue.iter().any(|q| q.job_id == job_id) {
+                    d.queue.push(QueueItem {
+                        id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+                        job_id,
+                        printer_id,
+                        options: PrintOptions::default(),
+                        added_at: now(),
+                        chosen: vec![],
+                    });
+                }
+            })
+            .await?;
+    }
 
     let expected_objects = match &keep {
         Some(k) => k.len() as u32,
@@ -1090,28 +1114,37 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
             }
         })
         .await;
-        // A queued print sliced again (other trays on its page) keeps its
-        // place in the queue, with the trays it was sliced for.
+        // In the queue while slicing (sliced again from its page with other
+        // trays, or queued before slicing): it takes its place there now. Trays
+        // a person chose follow the new slice; otherwise they're matched at the start.
         let status = st.printers.status(&printer.id).await;
         let chosen = tray_looks(preferred_trays.as_deref(), &status);
         let requeued = st
             .store
             .update(|d| {
-                let Some(q) = d.queue.iter_mut().find(|q| q.job_id == id) else { return false };
-                if let Some(t) = &preferred_trays {
+                let q = d.queue.iter_mut().find(|q| q.job_id == id)?;
+                if let (Some(t), true) = (&preferred_trays, q.options.ams_mapping.is_some()) {
                     q.options.ams_mapping = Some(t.clone());
                     q.chosen = chosen;
                 }
-                true
+                let group = queue_group(&d.printers, &q.printer_id);
+                let pos = d.queue.iter().filter(|x| queue_group(&d.printers, &x.printer_id) == group).position(|x| x.job_id == id).unwrap_or(0) + 1;
+                Some(pos)
             })
             .await
-            .unwrap_or(false);
-        if requeued {
+            .ok()
+            .flatten();
+        if let Some(position) = requeued {
+            let was_auto = get_job(&st, &id).await.is_some_and(|j| j.auto_queue);
             let _ = update_job(&st, &id, |j| {
                 j.state = JobState::Queued;
-                j.push_log("Back in its place in the queue");
+                j.auto_queue = false;
+                j.push_log(format!("Sliced; in the queue on {} (position {position})", printer.name));
             })
             .await;
+            if was_auto && let Some(job) = get_job(&st, &id).await {
+                crate::events::sliced(&st, &job).await;
+            }
             return;
         }
         let Some(job) = get_job(&st, &id).await else { return };
@@ -2044,7 +2077,12 @@ pub async fn dequeue(state: &Shared, item_id: &str) -> anyhow::Result<()> {
         .await
         .ok_or_else(|| anyhow!("not in the queue"))?;
     remove_from_queue(state, &job_id).await?;
-    log(state, &job_id, "Removed from the queue").await;
+    // Still slicing: it stays out once sliced.
+    update_job(state, &job_id, |j| {
+        j.auto_queue = false;
+        j.push_log("Removed from the queue");
+    })
+    .await?;
     Ok(())
 }
 
@@ -2079,10 +2117,15 @@ pub async fn start_next(state: &Shared, printer_id: &str) -> anyhow::Result<Job>
         .store
         .read(|d| {
             let group = queue_group(&d.printers, printer_id);
-            d.queue.iter().find(|q| queue_group(&d.printers, &q.printer_id) == group).map(|q| q.id.clone())
+            // The first one that is sliced; those still slicing wait their turn.
+            d.queue
+                .iter()
+                .filter(|q| queue_group(&d.printers, &q.printer_id) == group)
+                .find(|q| d.jobs.iter().any(|j| j.id == q.job_id && j.state == JobState::Queued))
+                .map(|q| q.id.clone())
         })
         .await
-        .ok_or_else(|| anyhow!("nothing is queued for this type of printer"))?;
+        .ok_or_else(|| anyhow!("nothing sliced is queued for this type of printer"))?;
     start_queued(state, &item, printer_id, None).await
 }
 
@@ -2103,6 +2146,9 @@ pub async fn start_queued(state: &Shared, item_id: &str, printer_id: &str, optio
     }
     let target = printers.iter().find(|p| p.id == printer_id).cloned().ok_or_else(|| anyhow!("printer not found"))?;
     let job = get_job(state, &item.job_id).await.ok_or_else(|| anyhow!("queued job is gone"))?;
+    if job.state != JobState::Queued {
+        bail!("“{}” is still slicing; start it once it's sliced", job.model_title);
+    }
     let slice = job.slice.clone().ok_or_else(|| anyhow!("“{}” isn't sliced", job.model_title))?;
     if item.printer_id != target.id {
         let wanted = queue_group(&printers, &item.printer_id);

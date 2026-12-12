@@ -440,6 +440,11 @@ pub struct QueueView {
     filament_warnings: Vec<String>,
     /// Cost estimate with the trays it will print from.
     cost: Option<crate::models::Cost>,
+    /// Still slicing: it holds its place, and starts once sliced.
+    slicing: bool,
+    /// While slicing: how far OrcaSlicer has come.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<crate::models::SliceProgress>,
 }
 
 #[derive(Deserialize)]
@@ -490,6 +495,8 @@ pub async fn queue(State(state): State<Shared>, Query(q): Query<QueueQuery>) -> 
                         filament_ok: true,
                         filament_warnings: vec![],
                         cost: None,
+                        slicing: job.state != JobState::Queued,
+                        progress: None,
                     })
                 })
                 .collect()
@@ -501,6 +508,10 @@ pub async fn queue(State(state): State<Shared>, Query(q): Query<QueueQuery>) -> 
     let mut statuses = std::collections::HashMap::new();
     let mut prices = std::collections::HashMap::new();
     for v in out.iter_mut() {
+        if v.slicing {
+            v.progress = state.progress(&v.job_id);
+            continue;
+        }
         let (explicit, slice) = state
             .store
             .read(|d| {

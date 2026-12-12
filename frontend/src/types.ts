@@ -240,6 +240,9 @@ export interface QueueEntry {
   filament_warnings?: string[];
   /** Cost estimate with the trays it will print from. */
   cost?: Cost | null;
+  /** Still slicing: it holds its place and can be started once sliced. */
+  slicing?: boolean;
+  progress?: { percent: number; message: string } | null;
 }
 
 export interface Tray {

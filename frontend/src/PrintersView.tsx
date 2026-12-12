@@ -570,7 +570,8 @@ function PrinterCard({
  * whole queue (order, removing) is on the print page. */
 function QueuePanel({ printer, queue }: { printer: Printer; queue: QueueEntry[] }) {
   const free = printer.status.connected && !isBusy(printer.status);
-  const next = queue[0];
+  // The first one that is sliced; those still slicing come after.
+  const next = queue.find((q) => !q.slicing) ?? queue[0];
   const name = next.plate_label ? `${next.title}, ${next.plate_label}` : next.title;
 
   const check = useFilamentCheck(next.job_id);
@@ -594,9 +595,13 @@ function QueuePanel({ printer, queue }: { printer: Printer; queue: QueueEntry[] 
         <span style={{ minWidth: 0 }} className="grow">
           <span className="faint small">{tr("Next in the queue")}</span>
           <span className="ellipsis pc-last-title">{name}</span>
-          <span className={`small ${next.filament_ok ? "faint" : "queue-warn"}`}>
-            {next.filament_ok ? fmtDuration(next.prediction_secs) : tr("Filament not loaded — tap to choose trays")}
-          </span>
+          {next.slicing ? (
+            <span className="small faint">{next.progress ? tr("Slicing… {0} %", [next.progress.percent]) : tr("Slicing…")}</span>
+          ) : (
+            <span className={`small ${next.filament_ok ? "faint" : "queue-warn"}`}>
+              {next.filament_ok ? fmtDuration(next.prediction_secs) : tr("Filament not loaded — tap to choose trays")}
+            </span>
+          )}
           {warnings.map((w) => (
             <span key={w} className="small queue-warn">
               {w}
@@ -604,7 +609,7 @@ function QueuePanel({ printer, queue }: { printer: Printer; queue: QueueEntry[] 
           ))}
         </span>
       </a>
-      {free && (
+      {free && !next.slicing && (
         <button className="btn small primary" onClick={start}>
           {tr("Start…")}
         </button>

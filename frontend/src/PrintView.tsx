@@ -929,7 +929,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
         process_profile: effective === "printer" && process ? process : undefined,
         ...sliceBody(),
       });
-      toast(tr("Slicing {0} plates — they'll appear in the queue", [insp.plates.length]));
+      toast(tr("Slicing {0} plates — they're in the queue already", [insp.plates.length]));
       window.location.hash = "/printers";
     } catch (e) {
       setError((e as Error).message);
@@ -952,7 +952,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
     setError(null);
     try {
       const jobs = await api.post<Job[]>(`jobs/${job.id}/slice-all`, { ...settingsBody(index), plates: [index] });
-      toast(insp.kind === "sliced" && copies === 1 ? tr("Added to the queue") : tr("Slicing — it goes into the queue when done"));
+      toast(insp.kind === "sliced" && copies === 1 ? tr("Added to the queue") : tr("Slicing — it's in the queue already"));
       if (jobs[0]) onChange(jobs[0]);
     } catch (e) {
       setError((e as Error).message);
@@ -1694,7 +1694,7 @@ function modelPlateName(p: PlateInfo) {
 async function queueNextPlate(jobId: string, plate: PlateInfo, openJob: (id: string) => void) {
   try {
     const j = await api.post<Job>(`jobs/${jobId}/queue-next-plate`);
-    toast(tr("Slicing {0}; it goes in the queue when it's done", [modelPlateName(plate)]));
+    toast(tr("Slicing {0}; it's in the queue already", [modelPlateName(plate)]));
     openJob(j.id);
   } catch (e) {
     toast((e as Error).message);
