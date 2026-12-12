@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.10
+
+- Starting a queued print now opens it first: its trays and print options are shown as saved and can be changed (for example after swapping spools between prints), then it starts on a free printer of its type, or the changes are saved for later. Picking trays that need a new slice keeps its place in the queue.
+- A queued print remembers what its chosen trays held. If a spool was swapped since, the queue says which tray changed, and a start without opening it (Home Assistant, the MCP's `start_next`) is refused instead of printing in the wrong colour.
+- Prints queued before they're sliced (slice all, queue this plate, queue the next plate) are in the queue right away, shown as slicing, and can be moved or removed meanwhile.
+- Fixed: after slicing with chosen trays (as slice all does), the filament list showed the trays' colours on the model side too, hiding the model's own colours. It shows the model's colours again.
+
 ## 0.4.9
 
 - Fixed: a project made for another printer (for example a P1P profile printed on a P1S) lost the settings its author had changed, such as supports turned on and tuned to come off easily, or extra walls. They're kept now; your own quick settings still come first, and a different layer height preset keeps its own layer height.
