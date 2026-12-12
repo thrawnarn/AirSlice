@@ -458,6 +458,14 @@ screenshots).
 - Design: graphite + anodized aluminium + PEI-gold accent; filament colours are the only
   bright colour. Light and dark themes via tokens in `styles.css`. Mobile-first (iPhone).
 - The queue never starts a print by itself; a person confirms the plate is clear.
+- Starting a queued print goes through its page (Start in `QueueBoard` and on the printer card opens `#/job/<id>`):
+  `PrintOptions` with `job.queue` (`QueuedInfo`: item id, saved `PrintOptions`, `tray_changes`) shows the saved trays and
+  options, editable; `QueuedActions` starts on any free printer of the group (`POST queue/{id}/start {printer_id, options}`,
+  options = reviewed, so no tray check; another printer drops the mapping) or saves (`POST queue/{id}/options`).
+  `QueueItem::chosen` (`TrayLook`) = what the chosen trays held; `jobs::trays_changed` makes a start without options
+  (start-next, HA, MCP) refuse after a spool swap, and marks the queue entry not ok. Re-slicing a queued job for the same
+  printer (other colour count) keeps its queue place (`slice` → `keep_place`, back to Queued when done; a failed slice
+  leaves the queue). `reslice` ("Change plate or settings") still takes it out.
 - Queue groups: `jobs::queue_group` = the printer profile (`machine_profile`) of the
   item's printer; positions, moves, `start_next` and the card's count are per group.
   Printer setup lives in Settings → Printers (`PrinterSettings`, `#/settings/printers/<id|new>`
