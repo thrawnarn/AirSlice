@@ -466,6 +466,11 @@ screenshots).
   (start-next, HA, MCP) refuse after a spool swap, and marks the queue entry not ok. Re-slicing a queued job for the same
   printer (other colour count) keeps its queue place (`slice` → `keep_place`, back to Queued when done; a failed slice
   leaves the queue). `reslice` ("Change plate or settings") still takes it out.
+- Queued before sliced (`auto_queue`: slice-all, queue this plate, queue-next-plate, reslice_queued): `slice` pushes the
+  `QueueItem` as soon as slicing starts, so it shows (`QueueView::slicing` + `progress`, no start buttons) and can be moved
+  or removed; when sliced it turns Queued in place (`auto_queue` cleared, `events::sliced` still sent). `dequeue` clears
+  `auto_queue`; `start_next` and the printer card skip items still slicing; `recover` drops places whose job isn't
+  Queued/Sliced (slicing interrupted by a restart).
 - Queue groups: `jobs::queue_group` = the printer profile (`machine_profile`) of the
   item's printer; positions, moves, `start_next` and the card's count are per group.
   Printer setup lives in Settings → Printers (`PrinterSettings`, `#/settings/printers/<id|new>`
