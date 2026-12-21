@@ -187,6 +187,10 @@ screenshots).
   page, skips models already there by MakerWorld id, keeps MakerWorld's order); `POST collections/import {url}` makes a new
   collection with its name. The start page opens a pasted collection link as `#/explore/c/<id>`, which has "Copy to an
   AirSlice collection".
+  Printed marks (`collections::printed`, `ItemView::printed`, `Summary::printed`): finished prints (`print.outcome` Finished)
+  and a Started job per item. Model pages match by source + `model_id` (any profile), file links by `model_url`, kept files by
+  `Job::collection_item` (`<collection>/<item>`, set by `start_job`, carried by reprint/plate copies) or, for an Upload job
+  without that mark, the same file name. The collection page filters All / Not printed / Printed.
 - Bambu Studio projects carry values OrcaSlicer's CLI range check refuses (BS 2.8:
   `raft_first_layer_expansion` -1, `wall/sparse_infill/solid_infill_filament` 0,
   `tree_support_wall_count` -1). Orca prints `key: value not in range [..]` and exits

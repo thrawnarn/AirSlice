@@ -43,6 +43,7 @@ interface LocalSummary {
   covers: string[];
   bytes: number;
   updated_at: number;
+  printed: number;
 }
 
 interface LocalItem {
@@ -55,6 +56,7 @@ interface LocalItem {
   size_bytes: number;
   picture: string | null;
   kind: "page" | "file" | "link";
+  printed: { count: number; last: number | null; printing: boolean };
 }
 
 interface LocalCollection {
@@ -155,6 +157,19 @@ function ItemPicture({ item }: { item: LocalItem }) {
   return <div className="thumb-ph">{item.kind === "page" ? "" : ext.length <= 4 ? ext : ""}</div>;
 }
 
+/** "✓ Printed" (or "✓ 3×") / "Printing" over the card's picture. */
+function PrintedBadge({ item }: { item: LocalItem }) {
+  const p = item.printed;
+  if (p.printing) return <span className="printed-badge now">{tr("Printing now")}</span>;
+  if (!p.count) return null;
+  const when = p.last ? new Date(p.last * 1000).toLocaleDateString(locale, { day: "numeric", month: "short" }) : "";
+  return (
+    <span className="printed-badge" title={when ? tr("Last printed {0}", [when]) : undefined}>
+      {p.count === 1 ? tr("✓ Printed") : tr("✓ Printed {0}×", [p.count])}
+    </span>
+  );
+}
+
 function itemMeta(item: LocalItem): string {
   const where = item.kind === "file" ? tr("Kept here") : item.kind === "link" ? tr("File link") : SITE[item.source] ?? "";
   return [item.author, where, item.kind === "file" && item.size_bytes ? size(item.size_bytes) : null].filter(Boolean).join(" · ");
@@ -201,6 +216,7 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState(false);
+  const [show, setShow] = useState<"all" | "todo" | "done">("all");
   const fileInput = useRef<HTMLInputElement>(null);
   const path = `collections/${encodeURIComponent(id)}`;
   const load = () => api.get<LocalCollection>(path).then(setC, (e) => setError((e as Error).message));
@@ -374,11 +390,25 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
       {c && <SpaceLine space={c.space} bytes={c.bytes} />}
       {!c && !error && <p className="faint">{tr("Loading…")}</p>}
       {c && c.items.length === 0 && <p className="faint">{tr("Nothing here yet. Paste a link or upload a file.")}</p>}
+      {c && c.items.length > 0 && (
+        <div className="segmented" role="group" aria-label={tr("Show")} style={{ marginBottom: 12 }}>
+          {([
+            ["all", tr("All ({0})", [c.items.length])],
+            ["todo", tr("Not printed ({0})", [c.items.filter((i) => !i.printed.count).length])],
+            ["done", tr("Printed ({0})", [c.items.filter((i) => i.printed.count).length])],
+          ] as const).map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={show === k} onClick={() => setShow(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <ul className="model-grid">
-        {c?.items.map((m) => (
+        {c?.items.filter((m) => show === "all" || (show === "done" ? m.printed.count > 0 : !m.printed.count)).map((m) => (
           <li key={m.id} className="model-cell">
-            <button type="button" className="model-card" onClick={() => void open(m)} disabled={busy !== "" && busy !== m.id}>
+            <button type="button" className={`model-card ${m.printed.count ? "was-printed" : ""}`} onClick={() => void open(m)} disabled={busy !== "" && busy !== m.id}>
               <ItemPicture item={m} />
+              <PrintedBadge item={m} />
               <span className="model-card-title">{busy === m.id ? tr("Opening…") : m.title}</span>
               <span className="faint small ellipsis">{itemMeta(m)}</span>
             </button>
@@ -534,7 +564,7 @@ function CollectionList() {
                 <div className="collection-meta">
                   <span className="ellipsis collection-title">{c.title}</span>
                   <span className="faint small">
-                    {[c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)]), c.bytes ? size(c.bytes) : null].filter(Boolean).join(" · ")}
+                    {[c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)]), c.printed ? tr("{0} printed", [c.printed]) : null, c.bytes ? size(c.bytes) : null].filter(Boolean).join(" · ")}
                   </span>
                 </div>
               </a>
@@ -710,7 +740,7 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
         <h3 style={{ margin: "4px 0 10px" }}>{c.title}</h3>
         <ul className="model-grid">
           {c.items.map((m) => (
-            <li key={m.id}>
+            <li key={m.id} className="model-cell">
               <button
                 type="button"
                 className="model-card"
@@ -718,6 +748,7 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
                 onClick={() => onPick(m.kind === "file" ? { collection_id: c.id, item_id: m.id } : { url: m.url })}
               >
                 <ItemPicture item={m} />
+                <PrintedBadge item={m} />
                 <span className="model-card-title">{m.title}</span>
                 <span className="faint small ellipsis">{itemMeta(m)}</span>
               </button>

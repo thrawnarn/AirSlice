@@ -583,7 +583,7 @@ pub async fn start_job(state: &Shared, id: &str, item_id: &str) -> anyhow::Resul
     if it.is_file() {
         let path = file_path(state, id, &it).await?;
         let name = it.file_name.clone().unwrap_or_else(|| format!("{}.3mf", it.title));
-        return jobs::create_from_file(state, &it.title, &name, &path).await;
+        return jobs::create_from_file(state, &it.title, &name, &path, Some(format!("{id}/{}", it.id))).await;
     }
     if it.source == Source::Link {
         return jobs::create_from_file_link(state, &it.url).await;
@@ -600,6 +600,46 @@ pub async fn add_to_plate(state: &Shared, job_id: &str, id: &str, item_id: &str)
         return jobs::add_extra_from_file(state, job_id, &it.title, &name, &path).await;
     }
     jobs::add_extra(state, job_id, &it.url, None).await
+}
+
+/// How often an item was printed (finished prints), when last, and whether
+/// it's printing now.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+pub struct Printed {
+    pub count: u32,
+    pub last: Option<i64>,
+    pub printing: bool,
+}
+
+/// Does this job print this item? Model pages by site and model id, file
+/// links by link, kept files by the collection's mark (or, for prints from
+/// before it was kept, the same uploaded file name).
+fn job_matches(collection: &str, item: &CollectionItem, model_id: Option<&str>, job: &Job) -> bool {
+    if item.is_file() {
+        return job.collection_item.as_deref() == Some(format!("{collection}/{}", item.id).as_str())
+            || (job.source == Source::Upload && job.collection_item.is_none() && item.file_name.as_deref() == Some(job.file.name.as_str()));
+    }
+    if item.source == Source::Link {
+        return job.source == Source::Link && job.model_url == item.url;
+    }
+    job.source == item.source && !job.model_id.is_empty() && model_id == Some(job.model_id.as_str())
+}
+
+pub fn printed(collection: &str, item: &CollectionItem, jobs: &[Job]) -> Printed {
+    let mut p = Printed::default();
+    let model_id = if item.is_file() || item.source == Source::Link { None } else { sources::parse_link(&item.url).ok().map(|l| l.model_id) };
+    for j in jobs.iter().filter(|j| job_matches(collection, item, model_id.as_deref(), j)) {
+        match (&j.print, j.state) {
+            (_, crate::models::JobState::Started) => p.printing = true,
+            (Some(start), _) if start.outcome == Some(crate::models::PrintOutcome::Finished) => {
+                p.count += 1;
+                let at = start.ended_at.unwrap_or(start.started_at);
+                p.last = Some(p.last.map_or(at, |l: i64| l.max(at)));
+            }
+            _ => {}
+        }
+    }
+    p
 }
 
 #[cfg(test)]
@@ -622,6 +662,59 @@ mod tests {
         assert!(no_room(500 * 1024 * 1024, &s).starts_with("Not enough disk space"));
         let s = space_from(0, 0, 0, 0);
         assert_eq!(s.max_file_bytes, 0);
+    }
+
+    fn item(source: Source, url: &str, file: Option<&str>) -> CollectionItem {
+        CollectionItem {
+            id: "i1".into(),
+            added_at: 0,
+            title: "x".into(),
+            source,
+            url: url.into(),
+            cover: None,
+            author: None,
+            file_name: file.map(str::to_string),
+            stored: file.map(|_| "i1.stl".to_string()),
+            size_bytes: 0,
+            has_thumbnail: false,
+        }
+    }
+
+    fn job(source: Source, url: &str, model_id: &str, file: &str, outcome: Option<crate::models::PrintOutcome>, ended: i64) -> Job {
+        let (_, f) = sources::model_file(file).unwrap();
+        let mut j = jobs::new_job(source, url.into(), model_id.into(), "x".into(), None, f);
+        j.state = crate::models::JobState::Finished;
+        j.print = outcome.map(|o| {
+            let mut p: crate::models::PrintStart = serde_json::from_value(serde_json::json!({"printer_id": "p", "remote_file": "r", "ams_mapping": [], "use_ams": false, "started_at": 1})).unwrap();
+            p.outcome = Some(o);
+            p.ended_at = Some(ended);
+            p
+        });
+        j
+    }
+
+    #[test]
+    fn printed_models() {
+        use crate::models::PrintOutcome::*;
+        let page = item(Source::Makerworld, "https://makerworld.com/models/700000", None);
+        let jobs = vec![
+            job(Source::Makerworld, "https://makerworld.com/en/models/700000", "700000", "a.3mf", Some(Finished), 50),
+            job(Source::Makerworld, "https://makerworld.com/en/models/700000", "700000", "a.3mf", Some(Finished), 90),
+            job(Source::Makerworld, "https://makerworld.com/en/models/700000", "700000", "a.3mf", Some(Failed), 99),
+            job(Source::Makerworld, "https://makerworld.com/en/models/1", "1", "a.3mf", Some(Finished), 99),
+        ];
+        assert_eq!(printed("c", &page, &jobs), Printed { count: 2, last: Some(90), printing: false });
+
+        let file = item(Source::Upload, "", Some("cube.stl"));
+        let mut mine = job(Source::Upload, "", "", "cube.stl", Some(Finished), 10);
+        mine.collection_item = Some("c/i1".into());
+        let mut other = job(Source::Upload, "", "", "cube.stl", Some(Finished), 20);
+        other.collection_item = Some("d/i9".into());
+        let old = job(Source::Upload, "", "", "cube.stl", Some(Finished), 30);
+        let mut now = job(Source::Upload, "", "", "cube.stl", None, 0);
+        now.state = crate::models::JobState::Started;
+        now.collection_item = Some("c/i1".into());
+        assert_eq!(printed("c", &file, &[mine, other, old, now]), Printed { count: 2, last: Some(30), printing: true });
     }
 
     #[test]

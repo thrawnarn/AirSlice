@@ -773,6 +773,9 @@ a.pc-job-title:hover { text-decoration: underline; }
 .collection-title { font-weight: 620; }
 .collection-covers img.drawn, .model-card img.drawn { object-fit: contain; padding: 6%; box-sizing: border-box; }
 .model-cell { position: relative; }
+.model-card { position: relative; }
+.printed-badge { position: absolute; top: 14px; left: 14px; padding: 3px 8px; border-radius: 999px; background: var(--ok); color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.printed-badge.now { background: var(--plate); color: var(--plate-ink); }
 .model-remove { position: absolute; top: 4px; right: 4px; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; cursor: pointer; }
 .new-collection .thumb-ph { display: grid; place-items: center; font-size: 34px; color: var(--ink-3); height: 100%; }
 .model-card .thumb-ph { display: grid; place-items: center; font-weight: 700; color: var(--ink-3); }

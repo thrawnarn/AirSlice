@@ -1237,6 +1237,10 @@ pub struct Job {
     /// A camera picture was kept when the print ended.
     #[serde(default)]
     pub photo: bool,
+    /// Made from a file kept in a collection: `<collection>/<item>`, so the
+    /// collection can show what was printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_item: Option<String>,
 }
 
 impl Job {

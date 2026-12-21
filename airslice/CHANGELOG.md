@@ -4,6 +4,7 @@
 
 - AirSlice collections: private collections that live only in AirSlice, shown under Explore like your MakerWorld collections. Paste a link (MakerWorld, Printables, Thingiverse or straight to a model file) or upload 3MF/STL/OBJ/STEP files; uploaded files are kept on the server, with a picture drawn for STL and OBJ. "Save to collection" on model pages and jobs, and right on the start page as soon as a link is pasted, and collections show up when adding a model to the plate.
 - Copy a MakerWorld collection: paste its link (makerworld.com/…/collections/…) into an AirSlice collection, or on the start page, and every model in it is saved as a link. "New collection" takes the MakerWorld collection's name. MakerWorld collections in Explore have "Copy to an AirSlice collection". Public collections work without a linked Bambu account.
+- Collections show what's been printed: "✓ Printed" (or "✓ Printed 3×") on each model printed to the end, "Printing now" while it prints, and a filter for All / Not printed / Printed. The list shows how many models of each collection are printed. Prints from before a model was saved count too.
 - Disk space for kept files: a file that would leave less than 1 GB free is refused, and the app warns (and asks before uploading) when the disk is nearly full or the collections pass a limit you set under Settings → Storage (2 GB by default).
 
 ## 0.4.14

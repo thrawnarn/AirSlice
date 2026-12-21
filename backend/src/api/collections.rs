@@ -28,6 +28,8 @@ pub struct Summary {
     covers: Vec<String>,
     bytes: u64,
     updated_at: i64,
+    /// Models printed at least once.
+    printed: usize,
 }
 
 fn picture(c: &LocalCollection, i: &CollectionItem) -> Option<String> {
@@ -46,6 +48,7 @@ pub struct ListView {
 
 pub async fn list(State(state): State<Shared>) -> Json<ListView> {
     let list = collections::list(&state).await;
+    let jobs = state.store.read(|d| d.jobs.clone()).await;
     let collections = list
         .iter()
         .map(|c| Summary {
@@ -55,6 +58,7 @@ pub async fn list(State(state): State<Shared>) -> Json<ListView> {
             covers: c.items.iter().filter_map(|i| picture(c, i)).take(4).collect(),
             bytes: c.items.iter().map(|i| i.size_bytes).sum(),
             updated_at: c.updated_at,
+            printed: c.items.iter().filter(|i| collections::printed(&c.id, i, &jobs).count > 0).count(),
         })
         .collect();
     Json(ListView { collections, space: collections::space(&state).await })
@@ -68,6 +72,7 @@ pub struct ItemView {
     picture: Option<String>,
     /// `page` (opens the model page), `file` (kept here) or `link` (a file link).
     kind: &'static str,
+    printed: collections::Printed,
 }
 
 #[derive(Serialize)]
@@ -81,7 +86,7 @@ pub struct CollectionView {
     space: Space,
 }
 
-fn item_view(c: &LocalCollection, i: &CollectionItem) -> ItemView {
+fn item_view(c: &LocalCollection, i: &CollectionItem, jobs: &[crate::models::Job]) -> ItemView {
     let kind = if i.is_file() {
         "file"
     } else if i.source == crate::models::Source::Link {
@@ -89,16 +94,17 @@ fn item_view(c: &LocalCollection, i: &CollectionItem) -> ItemView {
     } else {
         "page"
     };
-    ItemView { item: i.clone(), picture: picture(c, i), kind }
+    ItemView { item: i.clone(), picture: picture(c, i), kind, printed: collections::printed(&c.id, i, jobs) }
 }
 
 async fn collection_view(state: &Shared, c: LocalCollection) -> CollectionView {
+    let jobs = state.store.read(|d| d.jobs.clone()).await;
     CollectionView {
         id: c.id.clone(),
         title: c.title.clone(),
         created_at: c.created_at,
         updated_at: c.updated_at,
-        items: c.items.iter().map(|i| item_view(&c, i)).collect(),
+        items: c.items.iter().map(|i| item_view(&c, i, &jobs)).collect(),
         bytes: c.items.iter().map(|i| i.size_bytes).sum(),
         space: collections::space(state).await,
     }
@@ -138,7 +144,8 @@ pub struct Added {
 
 async fn added(state: &Shared, id: &str, item: CollectionItem) -> ApiResult<Json<Added>> {
     let c = collections::get(state, id).await.map_err(bad)?;
-    Ok(Json(Added { item: item_view(&c, &item), space: collections::space(state).await }))
+    let jobs = state.store.read(|d| d.jobs.clone()).await;
+    Ok(Json(Added { item: item_view(&c, &item, &jobs), space: collections::space(state).await }))
 }
 
 #[derive(Deserialize)]

@@ -455,6 +455,7 @@ pub(crate) fn new_job(source: Source, url: String, model_id: String, title: Stri
         cost: None,
         files_removed: false,
         photo: false,
+        collection_item: None,
     }
 }
 
@@ -519,9 +520,10 @@ pub async fn create_from_file_link(state: &Shared, url: &str) -> anyhow::Result<
 
 /// A job from a file kept on this server (a collection's file): copied, then
 /// read like an upload.
-pub async fn create_from_file(state: &Shared, title: &str, file_name: &str, src: &std::path::Path) -> anyhow::Result<Job> {
+pub async fn create_from_file(state: &Shared, title: &str, file_name: &str, src: &std::path::Path, item: Option<String>) -> anyhow::Result<Job> {
     let (_, file) = uploaded_file(file_name)?;
     let mut job = new_job(Source::Upload, String::new(), String::new(), title.to_string(), None, file.clone());
+    job.collection_item = item;
     job.push_log(format!("Copying {file_name} from a collection"));
     let dir = job_dir(state, &job.id);
     tokio::fs::create_dir_all(&dir).await?;
@@ -2563,6 +2565,7 @@ pub async fn slice_all(state: &Shared, id: &str, opts: SliceOptions, plates: Opt
         } else {
             let mut copy = new_job(job.source, job.model_url.clone(), job.model_id.clone(), job.model_title.clone(), job.model_cover.clone(), job.file.clone());
             copy.copied_from = Some(job.id.clone());
+            copy.collection_item = job.collection_item.clone();
             copy.input_file = Some(input.clone());
             copy.inspection = Some(insp.clone());
             copy.state = JobState::Ready;
@@ -2700,6 +2703,7 @@ pub async fn queue_next_plate(state: &Shared, id: &str) -> anyhow::Result<Job> {
     };
     let mut copy = new_job(job.source, job.model_url.clone(), job.model_id.clone(), job.model_title.clone(), job.model_cover.clone(), job.file.clone());
     copy.copied_from = Some(job.id.clone());
+    copy.collection_item = job.collection_item.clone();
     copy.input_file = Some(input.clone());
     copy.inspection = job.inspection.clone();
     copy.state = JobState::Ready;
@@ -2777,6 +2781,7 @@ pub async fn reprint(state: &Shared, id: &str) -> anyhow::Result<Job> {
     let input = old.input_file.clone().ok_or_else(|| anyhow!("this job has no file to print again"))?;
     let mut job = new_job(old.source, old.model_url.clone(), old.model_id.clone(), old.model_title.clone(), old.model_cover.clone(), old.file.clone());
     job.copied_from = Some(old.id.clone());
+    job.collection_item = old.collection_item.clone();
     let to = job_dir(state, &job.id);
     tokio::fs::create_dir_all(&to).await?;
     tokio::fs::copy(from.join(&input), to.join(&input)).await.context("the original file is gone")?;

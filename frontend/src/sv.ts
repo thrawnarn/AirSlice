@@ -1055,4 +1055,12 @@ export const sv: Record<string, string> = {
   "Copying the collection…": "Kopierar samlingen…",
   "Copy to an AirSlice collection": "Kopiera till en AirSlice-samling",
   "＋ Copy this MakerWorld collection to AirSlice": "＋ Kopiera MakerWorld-samlingen till AirSlice",
+  "Printing now": "Skrivs ut nu",
+  "Last printed {0}": "Senast utskriven {0}",
+  "✓ Printed": "✓ Utskriven",
+  "✓ Printed {0}×": "✓ Utskriven {0}×",
+  "All ({0})": "Alla ({0})",
+  "Not printed ({0})": "Ej utskrivna ({0})",
+  "Printed ({0})": "Utskrivna ({0})",
+  "{0} printed": "{0} utskrivna",
 };
