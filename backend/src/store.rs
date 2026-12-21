@@ -47,6 +47,9 @@ pub struct Data {
     pub cost: CostSettings,
     #[serde(default)]
     pub storage: StorageSettings,
+    /// Private collections (`collections.rs`), newest first.
+    #[serde(default)]
+    pub collections: Vec<crate::collections::LocalCollection>,
     /// VAPID signing key for browser notifications (PKCS#8, base64url).
     #[serde(default)]
     pub webpush_key: Option<String>,

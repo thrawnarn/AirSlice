@@ -517,6 +517,26 @@ pub async fn create_from_file_link(state: &Shared, url: &str) -> anyhow::Result<
     get_job(state, &job.id).await.ok_or_else(|| anyhow!("job vanished"))
 }
 
+/// A job from a file kept on this server (a collection's file): copied, then
+/// read like an upload.
+pub async fn create_from_file(state: &Shared, title: &str, file_name: &str, src: &std::path::Path) -> anyhow::Result<Job> {
+    let (_, file) = uploaded_file(file_name)?;
+    let mut job = new_job(Source::Upload, String::new(), String::new(), title.to_string(), None, file.clone());
+    job.push_log(format!("Copying {file_name} from a collection"));
+    let dir = job_dir(state, &job.id);
+    tokio::fs::create_dir_all(&dir).await?;
+    let name = input_name(file_name, &file.kind);
+    if let Err(e) = tokio::fs::copy(src, dir.join(&name)).await {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err(anyhow!(e).context("copying the file"));
+    }
+    insert_job(state, &job).await?;
+    if let Err(e) = finish_input(state, &job.id, name).await {
+        fail(state, &job.id, &e).await;
+    }
+    get_job(state, &job.id).await.ok_or_else(|| anyhow!("job vanished"))
+}
+
 fn uploaded_file(file_name: &str) -> anyhow::Result<(String, ModelFile)> {
     sources::model_file(file_name)
 }
@@ -686,6 +706,17 @@ pub async fn add_extra_from_job(state: &Shared, id: &str, from: &str) -> anyhow:
     if let Some(p) = path {
         tokio::fs::copy(p, dir.join(&extra.input_file)).await.context("copying the model")?;
     }
+    register_extra(state, id, extra).await
+}
+
+/// Add a file kept on this server (a collection's file) to the job's plate.
+pub async fn add_extra_from_file(state: &Shared, id: &str, title: &str, file_name: &str, src: &std::path::Path) -> anyhow::Result<Job> {
+    job_for_extras(state, id).await?;
+    let (_, file) = uploaded_file(file_name)?;
+    let extra = new_extra(Source::Upload, String::new(), title.to_string(), None, &file);
+    let dir = job_dir(state, id).join("extras");
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::copy(src, dir.join(&extra.input_file)).await.context("copying the model")?;
     register_extra(state, id, extra).await
 }
 

@@ -330,11 +330,14 @@ pub struct StorageSettings {
     /// Keep files for at most this many jobs, newest first (0 = no limit
     /// by number). Either limit removes files.
     pub keep_files_count: u32,
+    /// Warn when the files kept in collections take more than this many
+    /// MB (0 = never). Nothing is removed: they're the person's own.
+    pub collections_warn_mb: u32,
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        Self { keep_files_days: 30, keep_files_count: 0 }
+        Self { keep_files_days: 30, keep_files_count: 0, collections_warn_mb: 2048 }
     }
 }
 

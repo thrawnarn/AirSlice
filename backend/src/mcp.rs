@@ -87,6 +87,36 @@ fn tools() -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": true},
         }),
         json!({
+            "name": "list_airslice_collections", "title": "AirSlice collections",
+            "description": "The person's private collections kept in AirSlice itself (not on MakerWorld): links to model pages, links to files and files kept on the server. Also the disk space the kept files use.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "get_airslice_collection", "title": "Models in an AirSlice collection",
+            "description": "The models in one AirSlice collection. kind \"page\" = a model page (use its url with create_job or look_up_model), \"link\" = a link to a file (url works with create_job), \"file\" = a file kept on the server (start_collection_job).",
+            "inputSchema": {"type": "object", "properties": {"collection_id": id("Collection id from list_airslice_collections")}, "required": ["collection_id"]},
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "save_to_collection", "title": "Save a link to an AirSlice collection",
+            "description": "Save a model link (a model page or a link straight to a model file) in an AirSlice collection. Nothing is downloaded.",
+            "inputSchema": {"type": "object", "properties": {
+                "collection_id": id("Collection id from list_airslice_collections"),
+                "url": id("Link to the model page or the model file"),
+            }, "required": ["collection_id", "url"]},
+            "annotations": {"openWorldHint": true},
+        }),
+        json!({
+            "name": "start_collection_job", "title": "Job from a collection's file",
+            "description": "Start a job from a file kept in an AirSlice collection (kind \"file\" or \"link\"). Returns the job like create_job.",
+            "inputSchema": {"type": "object", "properties": {
+                "collection_id": id("Collection id"),
+                "item_id": id("The model's id from get_airslice_collection"),
+            }, "required": ["collection_id", "item_id"]},
+            "annotations": {"openWorldHint": true},
+        }),
+        json!({
             "name": "create_job", "title": "Download a model",
             "description": "Start a job from a model link (a MakerWorld, Printables or Thingiverse page, or a link straight to a 3MF, STL, OBJ, STEP or sliced .gcode.3mf file on any host): AirSlice downloads the file and reads its plates. Returns the job; poll get_job until state is \"ready\" (or \"failed\"). Without file_id the best file or profile for the default printer is picked.",
             "inputSchema": {"type": "object", "properties": {
@@ -297,6 +327,18 @@ fn plan(name: &str, args: &Map<String, Value>) -> Result<Plan, String> {
                 get_u64(args, "offset").unwrap_or(0),
                 get_u64(args, "limit").unwrap_or(24).clamp(1, 50)
             ),
+            None,
+        ),
+        "list_airslice_collections" => call(Method::GET, "/collections".into(), None),
+        "get_airslice_collection" => call(Method::GET, format!("/collections/{}", path_id(args, "collection_id")?), None),
+        "save_to_collection" => call(
+            Method::POST,
+            format!("/collections/{}/links", path_id(args, "collection_id")?),
+            Some(body_without(args, &["collection_id"])),
+        ),
+        "start_collection_job" => call(
+            Method::POST,
+            format!("/collections/{}/items/{}/job", path_id(args, "collection_id")?, path_id(args, "item_id")?),
             None,
         ),
         "create_job" => call(Method::POST, "/jobs".into(), Some(body_without(args, &[]))),

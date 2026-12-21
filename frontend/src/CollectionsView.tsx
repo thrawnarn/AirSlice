@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "./api";
-import { Notice, remoteImg } from "./ui";
+import { Notice, Sheet, remoteImg, toast } from "./ui";
 import { locale, tr } from "./i18n";
+import type { Job } from "./types";
 
 interface Collection {
   id: string;
@@ -23,6 +24,422 @@ interface CollectionModel {
 
 const PAGE = 24;
 
+// ------------------------------------------------------------------ AirSlice's own collections
+
+export interface Space {
+  used_bytes: number;
+  free_bytes: number;
+  total_bytes: number;
+  max_file_bytes: number;
+  limit_bytes: number;
+  over_limit: boolean;
+  low_disk: boolean;
+}
+
+interface LocalSummary {
+  id: string;
+  title: string;
+  count: number;
+  covers: string[];
+  bytes: number;
+  updated_at: number;
+}
+
+interface LocalItem {
+  id: string;
+  title: string;
+  source: string;
+  url: string;
+  author: string | null;
+  file_name: string | null;
+  size_bytes: number;
+  picture: string | null;
+  kind: "page" | "file" | "link";
+}
+
+interface LocalCollection {
+  id: string;
+  title: string;
+  items: LocalItem[];
+  bytes: number;
+  space: Space;
+}
+
+const MODEL_EXTS = ["3mf", "stl", "obj", "step", "stp"];
+
+function size(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+
+/** What to say about the disk, or null when all is well. */
+export function spaceWarning(s: Space): string | null {
+  if (s.low_disk) return tr("The disk is nearly full: {0} free. Remove files you don't need from collections or old jobs.", [size(s.free_bytes)]);
+  if (s.over_limit) return tr("Files in collections use {0}, more than the {1} you set under Settings → Storage.", [size(s.used_bytes), size(s.limit_bytes)]);
+  return null;
+}
+
+/** Ask before a file that takes too much room; false = don't upload. */
+function roomFor(files: File[], s: Space): boolean {
+  const big = files.find((f) => f.size > s.max_file_bytes);
+  if (big) {
+    toast(
+      s.max_file_bytes >= 512 * 1024 * 1024
+        ? tr("{0} is too large: AirSlice keeps files up to 512 MB.", [big.name])
+        : tr("Not enough disk space for {0} ({1}). Only {2} is free.", [big.name, size(big.size), size(s.free_bytes)]),
+    );
+    return false;
+  }
+  const total = files.reduce((n, f) => n + f.size, 0);
+  const after = s.used_bytes + total;
+  const freeAfter = s.free_bytes - total;
+  if (s.limit_bytes > 0 && after > s.limit_bytes) {
+    return confirm(tr("Files in collections will use {0}, more than your limit of {1}. Keep {2} anyway?", [size(after), size(s.limit_bytes), size(total)]));
+  }
+  if (s.total_bytes > 0 && (freeAfter < 5e9 || freeAfter < s.total_bytes / 10)) {
+    return confirm(tr("Only {0} will be left on the disk. Keep {1} anyway?", [size(Math.max(0, freeAfter)), size(total)]));
+  }
+  return true;
+}
+
+function SpaceLine({ space, bytes }: { space: Space; bytes?: number }) {
+  const warn = spaceWarning(space);
+  return (
+    <>
+      {warn && <Notice tone="warn">{warn} <a href="#/settings/storage">{tr("Storage settings")}</a></Notice>}
+      <p className="faint small" style={{ margin: "0 0 12px" }}>
+        {bytes != null
+          ? bytes > 0
+            ? tr("Files here: {0} · all collections {1} · {2} free on the disk", [size(bytes), size(space.used_bytes), size(space.free_bytes)])
+            : tr("Links only, no files kept · {0} free on the disk", [size(space.free_bytes)])
+          : space.used_bytes > 0 && tr("Kept files: {0} · {1} free on the disk", [size(space.used_bytes), size(space.free_bytes)])}
+      </p>
+    </>
+  );
+}
+
+function Covers({ covers }: { covers: string[] }) {
+  return (
+    <div className={`collection-covers n${Math.min(4, covers.length)}`}>
+      {covers.length ? covers.slice(0, 4).map((u) => <img key={u} className={u.startsWith("api/") ? "drawn" : ""} src={remoteImg(u)} alt="" loading="lazy" />) : <div className="thumb-ph" />}
+    </div>
+  );
+}
+
+function ItemPicture({ item }: { item: LocalItem }) {
+  if (item.picture) return <img className={item.picture.startsWith("api/") ? "drawn" : ""} src={remoteImg(item.picture)} alt="" loading="lazy" />;
+  const ext = (item.file_name ?? item.url).split("?")[0].split(".").pop()?.toUpperCase() ?? "";
+  return <div className="thumb-ph">{item.kind === "page" ? "" : ext.length <= 4 ? ext : ""}</div>;
+}
+
+function itemMeta(item: LocalItem): string {
+  const where = item.kind === "file" ? tr("Kept here") : item.kind === "link" ? tr("File link") : SITE[item.source] ?? "";
+  return [item.author, where, item.kind === "file" && item.size_bytes ? size(item.size_bytes) : null].filter(Boolean).join(" · ");
+}
+
+const SITE: Record<string, string> = { makerworld: "MakerWorld", printables: "Printables", thingiverse: "Thingiverse" };
+
+async function newCollection(): Promise<LocalCollection | null> {
+  const title = prompt(tr("Name of the new collection"))?.trim();
+  if (!title) return null;
+  try {
+    return await api.post<LocalCollection>("collections", { title });
+  } catch (e) {
+    toast((e as Error).message);
+    return null;
+  }
+}
+
+/** Upload files one by one into a collection; returns how many were kept. */
+async function uploadTo(id: string, files: File[], space: Space | null): Promise<number> {
+  if (space && !roomFor(files, space)) return 0;
+  let kept = 0;
+  let last: Space | null = null;
+  for (const f of files) {
+    const form = new FormData();
+    form.append("file", f);
+    try {
+      const r = await api.upload<{ space: Space }>(`collections/${encodeURIComponent(id)}/upload`, form);
+      kept++;
+      last = r.space;
+    } catch (e) {
+      toast(tr("Couldn't keep {0}: {1}", [f.name, (e as Error).message]));
+    }
+  }
+  const warn = last && spaceWarning(last);
+  if (warn) toast(warn);
+  return kept;
+}
+
+/** One of AirSlice's own collections. */
+function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel: (url: string) => void; openJob: (id: string) => void }) {
+  const [c, setC] = useState<LocalCollection | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState("");
+  const [editing, setEditing] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const path = `collections/${encodeURIComponent(id)}`;
+  const load = () => api.get<LocalCollection>(path).then(setC, (e) => setError((e as Error).message));
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  async function saveLink(url: string) {
+    setBusy("link");
+    setError(null);
+    try {
+      await api.post(`${path}/links`, { url });
+      setLink("");
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (link.trim()) void saveLink(link.trim());
+  }
+  async function paste() {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      const url = text.match(/https?:\/\/\S+/)?.[0];
+      if (!url) {
+        setError(tr("The clipboard doesn't contain a link."));
+        return;
+      }
+      void saveLink(url);
+    } catch {
+      setError(tr("Couldn't read the clipboard. Paste the link into the field instead."));
+    }
+  }
+  async function upload(files: File[]) {
+    setBusy("upload");
+    setError(null);
+    try {
+      if (await uploadTo(id, files, c?.space ?? null)) await load();
+    } finally {
+      setBusy("");
+    }
+  }
+  async function open(item: LocalItem) {
+    if (editing) return;
+    if (item.kind === "page") {
+      openModel(item.url);
+      return;
+    }
+    setBusy(item.id);
+    try {
+      const job = await api.post<Job>(`${path}/items/${item.id}/job`);
+      openJob(job.id);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy("");
+    }
+  }
+  async function remove(item: LocalItem) {
+    if (item.kind === "file" && !confirm(tr("Remove “{0}”? The kept file is deleted.", [item.title]))) return;
+    try {
+      await api.del(`${path}/items/${item.id}`);
+      await load();
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  }
+  async function rename() {
+    const title = prompt(tr("New name"), c?.title)?.trim();
+    if (!title || title === c?.title) return;
+    try {
+      await api.put(path, { title });
+      await load();
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  }
+  async function removeAll() {
+    if (!c) return;
+    const files = c.items.filter((i) => i.kind === "file").length;
+    const ask = files
+      ? tr("Delete “{0}” and its {1} kept files ({2})?", [c.title, files, size(c.bytes)])
+      : tr("Delete “{0}”?", [c.title]);
+    if (!confirm(ask)) return;
+    try {
+      await api.del(path);
+      location.hash = "#/explore";
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  }
+  const canPaste = typeof navigator !== "undefined" && !!navigator.clipboard?.readText;
+
+  return (
+    <main className="page">
+      <a href="#/explore" className="settings-back">
+        {tr("‹ Collections")}
+      </a>
+      <div className="row" style={{ alignItems: "baseline", gap: 8 }}>
+        <h1 className="page-title grow" style={{ minWidth: 0 }}>{c?.title ?? tr("Collection")}</h1>
+        {c && (
+          <button type="button" className="btn ghost small" aria-pressed={editing} onClick={() => setEditing(!editing)}>
+            {editing ? tr("Done") : tr("Edit")}
+          </button>
+        )}
+      </div>
+      <p className="faint small" style={{ marginTop: -6 }}>
+        {tr("Private: kept in AirSlice only.")} {c && (c.items.length === 1 ? tr("1 model") : tr("{0} models", [c.items.length.toLocaleString(locale)]))}
+      </p>
+      {editing && c && (
+        <div className="row" style={{ gap: 8, marginBottom: 12 }}>
+          <button type="button" className="btn small" onClick={rename}>{tr("Rename")}</button>
+          <button type="button" className="btn small danger" onClick={removeAll}>{tr("Delete collection")}</button>
+        </div>
+      )}
+      {c && !editing && (
+        <form className="panel" onSubmit={submit} style={{ marginBottom: 12 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              className="input grow"
+              type="url"
+              inputMode="url"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              placeholder={tr("Paste a model link")}
+              aria-label={tr("Link to save")}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={busy !== ""}
+            />
+            <button className="btn small primary" disabled={busy !== "" || !link.trim()}>
+              {busy === "link" ? tr("Saving…") : tr("Save")}
+            </button>
+          </div>
+          <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
+            {canPaste && (
+              <button type="button" className="btn small" onClick={paste} disabled={busy !== ""}>
+                {tr("Paste link")}
+              </button>
+            )}
+            <button type="button" className="btn small" onClick={() => fileInput.current?.click()} disabled={busy !== ""}>
+              {busy === "upload" ? tr("Uploading…") : tr("Upload 3MF or STL files")}
+            </button>
+          </div>
+          <small className="faint" style={{ display: "block", marginTop: 8 }}>
+            {tr("Links to MakerWorld, Printables or Thingiverse, or straight to a model file. Uploaded files are kept on the AirSlice server.")}
+          </small>
+          <input
+            ref={fileInput}
+            type="file"
+            hidden
+            multiple
+            onChange={(e) => {
+              const all = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              const ok = all.filter((f) => MODEL_EXTS.includes(f.name.split(".").pop()?.toLowerCase() ?? ""));
+              for (const f of all) if (!ok.includes(f)) toast(tr("{0} isn't a 3MF, STL, OBJ or STEP file", [f.name]));
+              if (ok.length) void upload(ok);
+            }}
+          />
+        </form>
+      )}
+      {error && <Notice tone="err">{error}</Notice>}
+      {c && <SpaceLine space={c.space} bytes={c.bytes} />}
+      {!c && !error && <p className="faint">{tr("Loading…")}</p>}
+      {c && c.items.length === 0 && <p className="faint">{tr("Nothing here yet. Paste a link or upload a file.")}</p>}
+      <ul className="model-grid">
+        {c?.items.map((m) => (
+          <li key={m.id} className="model-cell">
+            <button type="button" className="model-card" onClick={() => void open(m)} disabled={busy !== "" && busy !== m.id}>
+              <ItemPicture item={m} />
+              <span className="model-card-title">{busy === m.id ? tr("Opening…") : m.title}</span>
+              <span className="faint small ellipsis">{itemMeta(m)}</span>
+            </button>
+            {editing && (
+              <button type="button" className="model-remove" aria-label={tr("Remove {0}", [m.title])} onClick={() => void remove(m)}>
+                ✕
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+
+/** "Save to collection": a link (model page or file link) or a job's model. */
+export function SaveToCollection({ url, jobId, onClose }: { url?: string; jobId?: string; onClose: () => void }) {
+  const [list, setList] = useState<LocalSummary[] | null>(null);
+  const [space, setSpace] = useState<Space | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.get<{ collections: LocalSummary[]; space: Space }>("collections").then(
+      (r) => {
+        setList(r.collections);
+        setSpace(r.space);
+      },
+      (e) => setError((e as Error).message),
+    );
+  }, []);
+  async function save(id: string, title: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = jobId
+        ? await api.post<{ space: Space }>(`collections/${encodeURIComponent(id)}/from-job`, { job_id: jobId })
+        : await api.post<{ space: Space }>(`collections/${encodeURIComponent(id)}/links`, { url });
+      toast(tr("Saved to {0}", [title]));
+      const warn = spaceWarning(r.space);
+      if (warn) toast(warn);
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <Sheet title={tr("Save to collection")} onClose={onClose}>
+      {jobId && <p className="faint small" style={{ marginTop: 0 }}>{tr("An uploaded file is kept on the server; a model from a site is saved as a link.")}</p>}
+      {space && spaceWarning(space) && <Notice tone="warn">{spaceWarning(space)}</Notice>}
+      {error && <Notice tone="err">{error}</Notice>}
+      {!list && !error && <p className="faint">{tr("Loading…")}</p>}
+      <ul className="collections">
+        {list?.map((c) => (
+          <li key={c.id}>
+            <button type="button" className="collection-card" disabled={busy} onClick={() => void save(c.id, c.title)}>
+              <Covers covers={c.covers} />
+              <div className="collection-meta">
+                <span className="ellipsis collection-title">{c.title}</span>
+                <span className="faint small">{c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)])}</span>
+              </div>
+            </button>
+          </li>
+        ))}
+        <li>
+          <button
+            type="button"
+            className="collection-card new-collection"
+            disabled={busy}
+            onClick={async () => {
+              const c = await newCollection();
+              if (c) void save(c.id, c.title);
+            }}
+          >
+            <div className="collection-covers"><div className="thumb-ph">＋</div></div>
+            <div className="collection-meta">
+              <span className="ellipsis collection-title">{tr("New collection")}</span>
+            </div>
+          </button>
+        </li>
+      </ul>
+    </Sheet>
+  );
+}
+
 /** The list, kept while the app is open: opening a collection needs its name,
  * and each fetch costs three MakerWorld requests. */
 let listCache: Collection[] | null = null;
@@ -40,16 +457,19 @@ function NotLinked({ message }: { message: string }) {
   );
 }
 
-/** The account's MakerWorld collections. */
-export function CollectionsView({ id, openModel }: { id: string | null; openModel: (url: string) => void }) {
+/** AirSlice's own collections, then the account's MakerWorld collections. */
+export function CollectionsView({ id, localId, openModel, openJob }: { id: string | null; localId: string | null; openModel: (url: string) => void; openJob: (id: string) => void }) {
+  if (localId) return <LocalCollectionPage id={localId} openModel={openModel} openJob={openJob} />;
   return id ? <CollectionModels id={id} openModel={openModel} /> : <CollectionList />;
 }
 
 function CollectionList() {
   const [list, setList] = useState<Collection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState<{ collections: LocalSummary[]; space: Space } | null>(null);
   useEffect(() => {
     loadList().then(setList, (e) => setError((e as Error).message));
+    api.get<{ collections: LocalSummary[]; space: Space }>("collections").then(setLocal, () => undefined);
   }, []);
   const groups: [string, Collection[]][] = [
     [tr("Your collections"), list?.filter((c) => c.kind === "mine") ?? []],
@@ -59,7 +479,42 @@ function CollectionList() {
   return (
     <main className="page">
       <h1 className="page-title">{tr("Explore")}</h1>
-      <p className="faint" style={{ marginTop: -6 }}>{tr("Your MakerWorld collections. Tap a model to read about it and print it.")}</p>
+      <p className="faint" style={{ marginTop: -6 }}>{tr("Your collections. Tap a model to read about it and print it.")}</p>
+      <section>
+        <h2 className="small">{tr("AirSlice collections")}</h2>
+        <p className="faint small" style={{ margin: "-4px 0 8px" }}>{tr("Private, kept only in AirSlice: links and your own files.")}</p>
+        {local && <SpaceLine space={local.space} />}
+        <ul className="collections">
+          {local?.collections.map((c) => (
+            <li key={c.id}>
+              <a href={`#/explore/l/${c.id}`} className="collection-card">
+                <Covers covers={c.covers} />
+                <div className="collection-meta">
+                  <span className="ellipsis collection-title">{c.title}</span>
+                  <span className="faint small">
+                    {[c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)]), c.bytes ? size(c.bytes) : null].filter(Boolean).join(" · ")}
+                  </span>
+                </div>
+              </a>
+            </li>
+          ))}
+          <li>
+            <button
+              type="button"
+              className="collection-card new-collection"
+              onClick={async () => {
+                const c = await newCollection();
+                if (c) location.hash = `#/explore/l/${c.id}`;
+              }}
+            >
+              <div className="collection-covers"><div className="thumb-ph">＋</div></div>
+              <div className="collection-meta">
+                <span className="ellipsis collection-title">{tr("New collection")}</span>
+              </div>
+            </button>
+          </li>
+        </ul>
+      </section>
       {error && <NotLinked message={error} />}
       {!list && !error && <p className="faint">{tr("Loading…")}</p>}
       {list && list.length === 0 && <p className="faint">{tr("No collections on MakerWorld yet.")}</p>}
@@ -163,8 +618,12 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
 }
 
 /** The same collections inside a dialog: pick a model instead of opening its page. */
-export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPick: (url: string) => void }) {
+export type Pick = { url: string } | { collection_id: string; item_id: string };
+
+export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPick: (pick: Pick) => void }) {
   const [list, setList] = useState<Collection[] | null>(null);
+  const [local, setLocal] = useState<LocalSummary[] | null>(null);
+  const [openLocal, setOpenLocal] = useState<LocalCollection | null>(null);
   const [open, setOpen] = useState<Collection | null>(null);
   const [models, setModels] = useState<CollectionModel[]>([]);
   const [more, setMore] = useState(false);
@@ -173,6 +632,7 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     loadList().then(setList, (e) => setError((e as Error).message));
+    api.get<{ collections: LocalSummary[] }>("collections").then((r) => setLocal(r.collections), () => undefined);
   }, []);
 
   async function load(c: Collection, offset: number) {
@@ -191,6 +651,34 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
   }
   const name = (c: Collection) => (c.kind === "downloads" ? tr("Downloads") : c.title);
 
+  if (openLocal) {
+    const c = openLocal;
+    return (
+      <>
+        <button type="button" className="linkish settings-back" onClick={() => setOpenLocal(null)}>
+          {tr("‹ Collections")}
+        </button>
+        <h3 style={{ margin: "4px 0 10px" }}>{c.title}</h3>
+        <ul className="model-grid">
+          {c.items.map((m) => (
+            <li key={m.id}>
+              <button
+                type="button"
+                className="model-card"
+                disabled={disabled}
+                onClick={() => onPick(m.kind === "file" ? { collection_id: c.id, item_id: m.id } : { url: m.url })}
+              >
+                <ItemPicture item={m} />
+                <span className="model-card-title">{m.title}</span>
+                <span className="faint small ellipsis">{itemMeta(m)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {c.items.length === 0 && <p className="faint">{tr("No models here.")}</p>}
+      </>
+    );
+  }
   if (open) {
     return (
       <>
@@ -202,7 +690,7 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
         <ul className="model-grid">
           {models.map((m) => (
             <li key={m.id}>
-              <button type="button" className="model-card" disabled={disabled} onClick={() => onPick(m.url)}>
+              <button type="button" className="model-card" disabled={disabled} onClick={() => onPick({ url: m.url })}>
                 {m.cover ? <img src={remoteImg(m.cover)} alt="" loading="lazy" /> : <div className="thumb-ph" />}
                 <span className="model-card-title">{m.title}</span>
                 {m.author && <span className="faint small ellipsis">{m.author}</span>}
@@ -222,6 +710,29 @@ export function CollectionPicker({ disabled, onPick }: { disabled: boolean; onPi
   }
   return (
     <>
+      {local && local.length > 0 && (
+        <>
+          <h3 className="small" style={{ margin: "0 0 8px" }}>{tr("AirSlice collections")}</h3>
+          <ul className="collections">
+            {local.map((c) => (
+              <li key={`local-${c.id}`}>
+                <button
+                  type="button"
+                  className="collection-card"
+                  onClick={() => api.get<LocalCollection>(`collections/${encodeURIComponent(c.id)}`).then(setOpenLocal, (e) => setError((e as Error).message))}
+                >
+                  <Covers covers={c.covers} />
+                  <div className="collection-meta">
+                    <span className="ellipsis collection-title">{c.title}</span>
+                    <span className="faint small">{c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)])}</span>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <h3 className="small" style={{ margin: "0 0 8px" }}>MakerWorld</h3>
+        </>
+      )}
       {error && <NotLinked message={error} />}
       {!list && !error && <p className="faint">{tr("Loading…")}</p>}
       {list && list.length === 0 && <p className="faint">{tr("No collections on MakerWorld yet.")}</p>}

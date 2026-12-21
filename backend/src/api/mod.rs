@@ -1,4 +1,5 @@
 mod auth;
+mod collections;
 pub(crate) mod jobs;
 mod printers;
 mod settings;
@@ -58,6 +59,18 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/makerworld/collections", get(jobs::collections))
         .route("/makerworld/image", get(jobs::makerworld_image))
         .route("/makerworld/collections/{id}", get(jobs::collection))
+        .route("/collections", get(collections::list).post(collections::create))
+        .route("/collections/{id}", get(collections::get).put(collections::rename).delete(collections::delete))
+        .route("/collections/{id}/links", post(collections::add_link))
+        .route(
+            "/collections/{id}/upload",
+            post(collections::upload).layer(axum::extract::DefaultBodyLimit::max(crate::sources::MAX_DOWNLOAD as usize + 64 * 1024)),
+        )
+        .route("/collections/{id}/from-job", post(collections::add_from_job))
+        .route("/collections/{id}/items/{item}", delete(collections::remove_item))
+        .route("/collections/{id}/items/{item}/thumbnail", get(collections::thumbnail))
+        .route("/collections/{id}/items/{item}/job", post(collections::start_job))
+        .route("/jobs/{id}/extras/from-collection", post(collections::add_to_plate))
         .route("/jobs", get(jobs::list).post(jobs::create))
         .route(
             "/jobs/upload",

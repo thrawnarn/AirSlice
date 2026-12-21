@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { Job, ModelFile, Printer, ProfileInfo, ResolvedModel } from "./types";
 import { Notice, Spool, fmtDuration, fmtSize, remoteImg } from "./ui";
+import { SaveToCollection } from "./CollectionsView";
 import { money, roughCost, useCostSettings } from "./Trays";
 import { locale, tr } from "./i18n";
 
@@ -54,6 +55,7 @@ export function ModelPanel({ model, defaultPrinter, openJob }: { model: Resolved
   }, [printed]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   async function create() {
     if (!picked) return;
@@ -82,6 +84,10 @@ export function ModelPanel({ model, defaultPrinter, openJob }: { model: Resolved
               {SOURCE_NAMES[model.source] ?? model.source}
             </a>
           </p>
+          <button type="button" className="btn ghost small" style={{ marginTop: 6 }} onClick={() => setSaving(true)}>
+            {tr("Save to collection")}
+          </button>
+          {saving && <SaveToCollection url={model.url} onClose={() => setSaving(false)} />}
         </div>
       </div>
       {d && <Facts details={d} />}

@@ -356,10 +356,10 @@ fn profile_info(d: &Value, list: &Value, designer: Option<&str>) -> Option<crate
     let mi = d.pointer("/extention/modelInfo").or_else(|| d.pointer("/extension/modelInfo"));
     let mut images: Vec<String> = Vec::new();
     let mut push = |v: Option<&Value>| {
-        if let Some(u) = s(v).filter(|u| !u.is_empty()) {
-            if !images.contains(&u) {
-                images.push(u);
-            }
+        if let Some(u) = s(v).filter(|u| !u.is_empty())
+            && !images.contains(&u)
+        {
+            images.push(u);
         }
     };
     for p in [d, list].iter().filter_map(|v| v.get("pictures")).filter_map(|p| p.as_array()).flatten() {

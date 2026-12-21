@@ -419,6 +419,19 @@ fn center_on_origin(m: &mut Mesh) {
     }
 }
 
+/// The triangles of an STL or OBJ file as read (for the collection pictures):
+/// positions, and indices (empty = every 9 numbers are one triangle).
+pub fn mesh_triangles(path: &Path) -> anyhow::Result<(Vec<f32>, Vec<u32>)> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mesh = match ext.as_str() {
+        "stl" => read_stl(&bytes)?,
+        "obj" => read_obj(&String::from_utf8_lossy(&bytes))?,
+        _ => bail!("not a mesh file"),
+    };
+    Ok((mesh.positions, mesh.indices))
+}
+
 pub fn mesh_preview(path: &Path, bed: Bed) -> anyhow::Result<Preview> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();

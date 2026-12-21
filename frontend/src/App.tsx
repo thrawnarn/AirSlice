@@ -127,7 +127,9 @@ export function App() {
         <CollectionsView
           key={route}
           id={route.match(/^\/(?:explore\/c|collections)\/([^/?]+)/)?.[1] ?? null}
+          localId={route.match(/^\/explore\/l\/([^/?]+)/)?.[1] ?? null}
           openModel={(url) => go(`/explore/model?u=${encodeURIComponent(url)}`)}
+          openJob={(id) => go(`/job/${id}`)}
         />
       )}
       {section === "printers" && /^\/printers\/[^/]+\/sensors/.test(route) && <SensorsView printers={printers} id={route.split("/")[2]} />}

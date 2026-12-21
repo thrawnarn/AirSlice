@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- AirSlice collections: private collections that live only in AirSlice, shown under Explore like your MakerWorld collections. Paste a link (MakerWorld, Printables, Thingiverse or straight to a model file) or upload 3MF/STL/OBJ/STEP files; uploaded files are kept on the server, with a picture drawn for STL and OBJ. "Save to collection" on model pages and jobs, and collections show up when adding a model to the plate.
+- Disk space for kept files: a file that would leave less than 1 GB free is refused, and the app warns (and asks before uploading) when the disk is nearly full or the collections pass a limit you set under Settings → Storage (2 GB by default).
+
 ## 0.4.14
 
 - MakerWorld print profiles show their own pictures, settings (layer height, walls, infill), rating, print count and the maker's notes under the picked profile, besides the model's.

@@ -2,6 +2,7 @@ mod api;
 mod attention;
 mod auth;
 mod camera;
+mod collections;
 mod bambu_cloud;
 mod colors;
 mod config;
@@ -27,6 +28,7 @@ mod sources;
 mod state;
 mod store;
 mod threemf;
+mod thumb;
 mod tls;
 mod webpush;
 

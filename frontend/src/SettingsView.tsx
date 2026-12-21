@@ -477,7 +477,7 @@ function Costs() {
   );
 }
 
-type StorageInfo = { keep_files_days: number; keep_files_count: number; used_bytes: number; jobs_with_files: number; jobs_cleaned: number; free_bytes: number; total_bytes: number };
+type StorageInfo = { keep_files_days: number; keep_files_count: number; collections_warn_mb: number; collections_bytes: number; used_bytes: number; jobs_with_files: number; jobs_cleaned: number; free_bytes: number; total_bytes: number };
 
 function gb(bytes: number): string {
   if (bytes < 1e9) return `${Math.round(bytes / 1e6)} MB`;
@@ -488,6 +488,7 @@ function Storage() {
   const [info, setInfo] = useState<StorageInfo | null>(null);
   const [days, setDays] = useState("");
   const [count, setCount] = useState("");
+  const [warnGb, setWarnGb] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<string | null>(null);
   const load = () =>
@@ -497,6 +498,7 @@ function Storage() {
         setInfo(i);
         setDays(i.keep_files_days ? String(i.keep_files_days) : "");
         setCount(i.keep_files_count ? String(i.keep_files_count) : "");
+        setWarnGb(i.collections_warn_mb ? String(Math.round((i.collections_warn_mb / 1024) * 10) / 10) : "");
       })
       .catch((e) => setError((e as Error).message));
   useEffect(() => {
@@ -509,7 +511,7 @@ function Storage() {
     setError(null);
     try {
       const n = (v: string) => Math.max(0, Math.round(Number(v) || 0));
-      setInfo(await api.put<StorageInfo>("settings/storage", { keep_files_days: n(days), keep_files_count: n(count) }));
+      setInfo(await api.put<StorageInfo>("settings/storage", { keep_files_days: n(days), keep_files_count: n(count), collections_warn_mb: Math.max(0, Math.round((Number(warnGb.replace(",", ".")) || 0) * 1024)) }));
       toast(tr("Saved"));
     } catch (err) {
       setError((err as Error).message);
@@ -557,6 +559,18 @@ function Storage() {
             Use one or both; whichever is reached first removes files. Empty = no limit. Favourites, queued and running jobs are always kept and
             don't count. The history stays; printing an old job again downloads it again.
           </small>
+        </div>
+        <div className="field">
+          <span>{tr("Files kept in collections")}</span>
+          <p className="muted" style={{ margin: "0 0 6px" }}>
+            {tr("They use {0}. They're never removed automatically.", [gb(info.collections_bytes)])}
+          </p>
+          <div className="row wrap" style={{ gap: 8 }}>
+            <span className="muted">{tr("Warn above")}</span>
+            <input className="input num" style={{ maxWidth: 90 }} type="text" inputMode="decimal" value={warnGb} onChange={(e) => setWarnGb(e.target.value)} placeholder="–" aria-label={tr("Warning limit in GB")} />
+            <span className="muted">GB</span>
+          </div>
+          <small>{tr("Empty = no warning. AirSlice always warns when the disk is nearly full and refuses a file that would leave less than 1 GB free.")}</small>
         </div>
         {error && <Notice tone="err">{error}</Notice>}
         <div className="row" style={{ gap: 8 }}>

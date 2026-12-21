@@ -170,6 +170,17 @@ screenshots).
   url) treat it like an upload: `jobs::create_from_file_link` downloads and reads it before answering; `POST jobs` /
   quick-print download in the background as for sites. Reprint/"add from job" fetch it again from `model_url`. A
   downgrade can't read `source: link`.
+- AirSlice collections (`collections.rs`, `api/collections.rs`, `LocalCollectionPage`/`SaveToCollection` in CollectionsView.tsx,
+  `#/explore/l/<id>`): private, only in AirSlice. The list is `Data::collections` in state.json (a downgrade drops it); kept files
+  in `$DATA_DIR/collections/<collection>/<item>.<ext>` + `<item>.png` (3MF: its plate picture; STL/OBJ: `thumb.rs`, a z-buffer
+  render to PNG). Items: model page (`kind` page → the model page), file link (`link` → `create_from_file_link`, nothing kept),
+  kept file (`file` → `jobs::create_from_file` copies it into an Upload job). A link that can't be looked up is still saved
+  (title from the URL), except file links. Disk: a file is refused past `max_file_bytes` = free − `MIN_FREE` (1 GB), capped at
+  `MAX_DOWNLOAD` (Content-Length checked first, then while streaming); `low_disk` (< 5 GB or < 10 %) and `over_limit`
+  (`StorageSettings::collections_warn_mb`, default 2048, 0 = never) only warn, and the browser asks before an upload that
+  crosses them. Kept files are never cleaned up automatically. `jobs/{id}/extras/from-collection` puts an item on a plate;
+  `CollectionPicker` lists them first. MCP: `list_airslice_collections`, `get_airslice_collection`, `save_to_collection`,
+  `start_collection_job`.
 - Bambu Studio projects carry values OrcaSlicer's CLI range check refuses (BS 2.8:
   `raft_first_layer_expansion` -1, `wall/sparse_infill/solid_infill_filament` 0,
   `tree_support_wall_count` -1). Orca prints `key: value not in range [..]` and exits

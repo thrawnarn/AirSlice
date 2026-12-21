@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, findModelLink } from "./api";
 import type { Turn, ConnectionSettings, FilamentInfo, Job, MeshTransform, NextPlateSuggestion, PlateInfo, SliceTweaks, Printer, ProfileChoices, QueueEntry, ResolvedModel, SlicedFile, Spool as SpoolmanSpool, Suggestion, Tray, TrayFilament } from "./types";
-import { CollectionPicker } from "./CollectionsView";
+import { CollectionPicker, SaveToCollection } from "./CollectionsView";
 import { PrintControls, PrinterSheet } from "./PrintersView";
 import { TrayPicker, TraysSheet, loadedTrays, money, plateName, roughCost, useCostSettings, usePlates, usePrinterSpools } from "./Trays";
 import { TweakPicker, cleanTweaks, describeTweaks } from "./Tweaks";
@@ -293,6 +293,7 @@ function stepIndex(job: Job): number {
 function JobFlow({ id, printers, reset, openJob }: { id: string; printers: Printer[]; reset: () => void; openJob: (id: string) => void }) {
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const busy = !!job && ["downloading", "slicing", "uploading", "starting", "waiting"].includes(job.state);
 
   async function load() {
@@ -353,6 +354,12 @@ function JobFlow({ id, printers, reset, openJob }: { id: string; printers: Print
               {job.favorite ? tr("★ Favourite") : tr("☆ Save as favourite")}
             </button>
           )}
+          {job.inspection && job.source !== "external" && (
+            <button type="button" className="btn ghost small" onClick={() => setSaving(true)}>
+              {tr("Save to collection")}
+            </button>
+          )}
+          {saving && <SaveToCollection jobId={job.id} onClose={() => setSaving(false)} />}
         </div>
       </div>
 
@@ -630,7 +637,12 @@ function AddModelSheet({ job, printer, onAdded, onClose }: { job: Job; printer: 
         </>
       )}
 
-      {!choices && tab === "collections" && <CollectionPicker disabled={busy} onPick={(url) => void addUrl(url)} />}
+      {!choices && tab === "collections" && <CollectionPicker
+          disabled={busy}
+          onPick={(pick) =>
+            "url" in pick ? void addUrl(pick.url) : void add(() => api.post<Job>(`jobs/${job.id}/extras/from-collection`, pick))
+          }
+        />}
 
       {!choices && tab === "history" && (
         <>

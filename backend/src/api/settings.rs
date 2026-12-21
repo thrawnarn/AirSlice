@@ -498,18 +498,6 @@ pub async fn set_cost(State(state): State<Shared>, Json(mut body): Json<CostSett
 }
 
 /// Free and total bytes on the disk holding `path`.
-fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c` is a valid C string and `st` a properly sized out-parameter.
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let block = st.f_frsize as u64;
-    Some((st.f_bavail as u64 * block, st.f_blocks as u64 * block))
-}
-
 pub async fn storage(State(state): State<Shared>) -> Json<Value> {
     let s = state.store.read(|d| d.storage).await;
     let (with_files, removed) = state
@@ -518,10 +506,13 @@ pub async fn storage(State(state): State<Shared>) -> Json<Value> {
         .await;
     let jobs_dir = state.cfg.jobs_dir();
     let used = tokio::task::spawn_blocking(move || crate::jobs::dir_size(&jobs_dir)).await.unwrap_or(0);
-    let (free, total) = disk_space(&state.cfg.data_dir).unwrap_or((0, 0));
+    let collections = crate::collections::space(&state).await;
+    let (free, total) = crate::collections::disk_space(&state.cfg.data_dir).unwrap_or((0, 0));
     Json(json!({
         "keep_files_days": s.keep_files_days,
         "keep_files_count": s.keep_files_count,
+        "collections_warn_mb": s.collections_warn_mb,
+        "collections_bytes": collections.used_bytes,
         "used_bytes": used,
         "jobs_with_files": with_files,
         "jobs_cleaned": removed,
@@ -533,6 +524,9 @@ pub async fn storage(State(state): State<Shared>) -> Json<Value> {
 pub async fn set_storage(State(state): State<Shared>, Json(body): Json<StorageSettings>) -> ApiResult<Json<Value>> {
     if body.keep_files_days > 3650 {
         return Err(AppError::bad_request("keep files for at most 3650 days (0 = no limit by age)"));
+    }
+    if body.collections_warn_mb > 10_000_000 {
+        return Err(AppError::bad_request("warn at most at 10 000 000 MB (0 = never warn)"));
     }
     if body.keep_files_count > 10_000 {
         return Err(AppError::bad_request("keep files for at most 10 000 jobs (0 = no limit by number)"));

@@ -112,7 +112,7 @@ pub struct QueuedInfo {
     tray_changes: Vec<String>,
 }
 
-async fn view(state: &Shared, job: Job) -> JobView {
+pub(crate) async fn view(state: &Shared, job: Job) -> JobView {
     let (mut suggestion, mut trays) = (None, None);
     let mut queue = None;
     if let (Some(slice), JobState::Sliced | JobState::Queued) = (&job.slice, job.state) {
