@@ -146,9 +146,22 @@ pub struct LinkBody {
     url: String,
 }
 
-pub async fn add_link(State(state): State<Shared>, Path(id): Path<String>, Json(body): Json<LinkBody>) -> ApiResult<Json<Added>> {
+/// A model link, or a MakerWorld collection link: then every model in it.
+pub async fn add_link(State(state): State<Shared>, Path(id): Path<String>, Json(body): Json<LinkBody>) -> ApiResult<Json<serde_json::Value>> {
+    if crate::sources::makerworld::collection_link(&body.url).is_some() {
+        let imported = collections::import_makerworld(&state, &id, &body.url).await.map_err(bad)?;
+        return Ok(Json(serde_json::json!({ "imported": imported, "space": collections::space(&state).await })));
+    }
     let item = collections::add_link(&state, &id, &body.url).await.map_err(bad)?;
-    added(&state, &id, item).await
+    let Json(a) = added(&state, &id, item).await?;
+    Ok(Json(serde_json::to_value(a).map_err(|e| AppError::from(anyhow::anyhow!(e)))?))
+}
+
+/// `POST collections/import {url}`: a new collection from a MakerWorld collection.
+pub async fn import(State(state): State<Shared>, Json(body): Json<LinkBody>) -> ApiResult<Json<serde_json::Value>> {
+    let (c, imported) = collections::create_from_makerworld(&state, &body.url).await.map_err(bad)?;
+    let view = collection_view(&state, c).await;
+    Ok(Json(serde_json::json!({ "collection": view, "imported": imported })))
 }
 
 pub async fn upload(State(state): State<Shared>, Path(id): Path<String>, headers: HeaderMap, mut multipart: axum::extract::Multipart) -> ApiResult<Json<Added>> {

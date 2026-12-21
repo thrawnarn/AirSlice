@@ -267,6 +267,22 @@ pub async fn collections(client: &reqwest::Client, china: bool, token: &str) -> 
 }
 
 /// A page of models in a collection (`id` from `collections`).
+/// A MakerWorld collection link (`makerworld.com/en/collections/1006418-board-game-resources`):
+/// the collection id, and whether it's the China site.
+pub fn collection_link(url: &str) -> Option<(String, bool)> {
+    let re = regex::Regex::new(r"(?i)makerworld\.com(\.cn)?/(?:[a-z]{2}(?:-[a-z]{2})?/)?collections/(\d+)").ok()?;
+    let c = re.captures(url)?;
+    Some((c[2].to_string(), c.get(1).is_some()))
+}
+
+/// A collection's name and model count. Public collections answer without a token.
+pub async fn collection_info(client: &reqwest::Client, china: bool, token: Option<&str>, id: &str) -> anyhow::Result<(String, u64)> {
+    let v = get_json(client, &format!("{}/v1/design-service/favorites/{id}", api_base(china)), token).await?;
+    let title = s(v.get("titleTranslated")).or_else(|| s(v.get("title"))).unwrap_or_else(|| format!("Collection {id}"));
+    Ok((title, v.get("designCnt").and_then(|n| n.as_u64()).unwrap_or(0)))
+}
+
+/// A page of a collection's models; `token` may be empty for a public collection.
 pub async fn collection_models(client: &reqwest::Client, china: bool, token: &str, id: &str, offset: u32, limit: u32) -> anyhow::Result<CollectionPage> {
     let base = format!("{}/v1/design-service", api_base(china));
     let limit = limit.clamp(1, 50);
@@ -278,7 +294,7 @@ pub async fn collection_models(client: &reqwest::Client, china: bool, token: &st
         }
         format!("{base}/favorites/{id}/designs?limit={limit}&offset={offset}")
     };
-    let v = get_json(client, &url, Some(token)).await?;
+    let v = get_json(client, &url, Some(token).filter(|t| !t.is_empty())).await?;
     let site = if china { "https://makerworld.com.cn" } else { "https://makerworld.com" };
     let models: Vec<CollectionModel> = v
         .get("hits")
@@ -459,6 +475,14 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_links() {
+        assert_eq!(collection_link("https://makerworld.com/en/collections/1006418-board-game-resources"), Some(("1006418".into(), false)));
+        assert_eq!(collection_link("makerworld.com/collections/42"), Some(("42".into(), false)));
+        assert_eq!(collection_link("https://makerworld.com.cn/zh/collections/7-x"), Some(("7".into(), true)));
+        assert_eq!(collection_link("https://makerworld.com/en/models/700000"), None);
+    }
 
     #[test]
     fn finds_the_instance_of_a_profile() {

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, findModelLink } from "./api";
 import type { Turn, ConnectionSettings, FilamentInfo, Job, MeshTransform, NextPlateSuggestion, PlateInfo, SliceTweaks, Printer, ProfileChoices, QueueEntry, ResolvedModel, SlicedFile, Spool as SpoolmanSpool, Suggestion, Tray, TrayFilament } from "./types";
-import { CollectionPicker, SaveToCollection } from "./CollectionsView";
+import { CollectionPicker, SaveToCollection, makerworldCollection } from "./CollectionsView";
 import { PrintControls, PrinterSheet } from "./PrintersView";
 import { TrayPicker, TraysSheet, loadedTrays, money, plateName, roughCost, useCostSettings, usePlates, usePrinterSpools } from "./Trays";
 import { TweakPicker, cleanTweaks, describeTweaks } from "./Tweaks";
@@ -134,6 +134,12 @@ function Intake({ sharedLink, onSharedConsumed, openJob, defaultPrinter, printer
   const pasted = findModelLink(link) ?? (/^https?:\/\/\S+$/.test(link.trim()) ? link.trim() : null);
 
   async function resolve(url: string) {
+    const mw = makerworldCollection(url);
+    if (mw) {
+      // A collection, not a model: show its models.
+      location.hash = `#/explore/c/${mw}`;
+      return;
+    }
     setError(null);
     setModel(null);
     setBusy("resolve");
@@ -243,7 +249,7 @@ function Intake({ sharedLink, onSharedConsumed, openJob, defaultPrinter, printer
         </div>
         {pasted && !model && (
           <button type="button" className="linkish intake-save" onClick={() => setSaving(pasted)} disabled={busy === "upload"}>
-            {tr("＋ Save this link to a collection")}
+            {makerworldCollection(pasted) ? tr("＋ Copy this MakerWorld collection to AirSlice") : tr("＋ Save this link to a collection")}
           </button>
         )}
         {saving && <SaveToCollection url={saving} onClose={() => setSaving(null)} />}

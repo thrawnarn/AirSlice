@@ -270,6 +270,99 @@ pub async fn add_link(state: &Shared, id: &str, url: &str) -> anyhow::Result<Col
     push_item(state, id, item).await
 }
 
+/// What importing a MakerWorld collection did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Imported {
+    /// The MakerWorld collection's name.
+    pub title: String,
+    pub added: usize,
+    /// Already in the collection.
+    pub skipped: usize,
+    /// Models left out because the collection was full.
+    pub left_out: usize,
+}
+
+/// The MakerWorld model id in a model link, to spot the same model saved twice.
+fn makerworld_model(url: &str) -> Option<String> {
+    let re = regex::Regex::new(r"makerworld\.com(?:\.cn)?/(?:[a-z]{2}(?:-[a-z]{2})?/)?models/(\d+)").ok()?;
+    Some(re.captures(url)?[1].to_string())
+}
+
+/// Save every model of a MakerWorld collection (a link to it) as a model link.
+/// Public collections work without a linked Bambu account.
+pub async fn import_makerworld(state: &Shared, id: &str, url: &str) -> anyhow::Result<Imported> {
+    let (mw, china) = sources::makerworld::collection_link(url).ok_or_else(|| anyhow!("that's not a link to a MakerWorld collection"))?;
+    let c = get(state, id).await?;
+    let token = state.store.read(|d| d.bambu.token.clone()).await.unwrap_or_default();
+    let (title, _) = sources::makerworld::collection_info(&state.http, china, Some(token.as_str()).filter(|t| !t.is_empty()), &mw).await?;
+    let mut have: std::collections::HashSet<String> = c.items.iter().filter_map(|i| makerworld_model(&i.url)).collect();
+    let room = MAX_ITEMS.saturating_sub(c.items.len());
+    let (mut new, mut skipped, mut left_out) = (Vec::new(), 0, 0);
+    let mut offset = 0u32;
+    loop {
+        let page = sources::makerworld::collection_models(&state.http, china, &token, &mw, offset, 50).await?;
+        let n = page.models.len() as u32;
+        for m in page.models {
+            if !have.insert(m.id.clone()) {
+                skipped += 1;
+            } else if new.len() >= room {
+                left_out += 1;
+            } else {
+                new.push(CollectionItem {
+                    id: new_id(8),
+                    added_at: now(),
+                    title: m.title,
+                    source: Source::Makerworld,
+                    url: m.url,
+                    cover: m.cover,
+                    author: m.author,
+                    file_name: None,
+                    stored: None,
+                    size_bytes: 0,
+                    has_thumbnail: false,
+                });
+            }
+        }
+        offset += 50;
+        // A short page ends it, even when `total` counts hidden models.
+        if n < 50 || offset as u64 >= page.total || offset >= 5000 {
+            break;
+        }
+    }
+    let added = new.len();
+    if added > 0 {
+        let key = id.to_string();
+        state
+            .store
+            .update(move |d| {
+                let c = d.collections.iter_mut().find(|c| c.id == key).ok_or_else(|| anyhow!("collection not found"))?;
+                // The collection's own order, first model on top.
+                for item in new.into_iter().rev() {
+                    c.items.insert(0, item);
+                }
+                c.updated_at = now();
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+    }
+    Ok(Imported { title, added, skipped, left_out })
+}
+
+/// A new AirSlice collection named after a MakerWorld collection, with its models.
+pub async fn create_from_makerworld(state: &Shared, url: &str) -> anyhow::Result<(LocalCollection, Imported)> {
+    let (mw, china) = sources::makerworld::collection_link(url).ok_or_else(|| anyhow!("that's not a link to a MakerWorld collection"))?;
+    let token = state.store.read(|d| d.bambu.token.clone()).await;
+    let (title, _) = sources::makerworld::collection_info(&state.http, china, token.as_deref(), &mw).await?;
+    let c = create(state, &title).await?;
+    match import_makerworld(state, &c.id, url).await {
+        Ok(i) => Ok((get(state, &c.id).await?, i)),
+        Err(e) => {
+            let _ = delete(state, &c.id).await;
+            Err(e)
+        }
+    }
+}
+
 /// A readable name for a link that couldn't be looked up.
 fn link_title(url: &str) -> String {
     let Ok(u) = url::Url::parse(url) else { return url.to_string() };
@@ -529,6 +622,13 @@ mod tests {
         assert!(no_room(500 * 1024 * 1024, &s).starts_with("Not enough disk space"));
         let s = space_from(0, 0, 0, 0);
         assert_eq!(s.max_file_bytes, 0);
+    }
+
+    #[test]
+    fn same_makerworld_model() {
+        assert_eq!(makerworld_model("https://makerworld.com/models/700000").as_deref(), Some("700000"));
+        assert_eq!(makerworld_model("https://makerworld.com/en/models/700000-acorn#profileId-1").as_deref(), Some("700000"));
+        assert_eq!(makerworld_model("https://www.printables.com/model/1"), None);
     }
 
     #[test]

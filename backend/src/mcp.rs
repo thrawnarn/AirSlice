@@ -100,11 +100,17 @@ fn tools() -> Value {
         }),
         json!({
             "name": "save_to_collection", "title": "Save a link to an AirSlice collection",
-            "description": "Save a model link (a model page or a link straight to a model file) in an AirSlice collection. Nothing is downloaded.",
+            "description": "Save a model link (a model page or a link straight to a model file) in an AirSlice collection. A MakerWorld collection link (makerworld.com/en/collections/<id>-…) saves every model in it. Nothing is downloaded.",
             "inputSchema": {"type": "object", "properties": {
                 "collection_id": id("Collection id from list_airslice_collections"),
                 "url": id("Link to the model page or the model file"),
             }, "required": ["collection_id", "url"]},
+            "annotations": {"openWorldHint": true},
+        }),
+        json!({
+            "name": "import_makerworld_collection", "title": "Copy a MakerWorld collection into AirSlice",
+            "description": "Make a new AirSlice collection named after a MakerWorld collection (link makerworld.com/en/collections/<id>-…) and save every model in it as a link. To add them to an existing AirSlice collection use save_to_collection with the same link.",
+            "inputSchema": {"type": "object", "properties": {"url": id("Link to the MakerWorld collection")}, "required": ["url"]},
             "annotations": {"openWorldHint": true},
         }),
         json!({
@@ -336,6 +342,7 @@ fn plan(name: &str, args: &Map<String, Value>) -> Result<Plan, String> {
             format!("/collections/{}/links", path_id(args, "collection_id")?),
             Some(body_without(args, &["collection_id"])),
         ),
+        "import_makerworld_collection" => call(Method::POST, "/collections/import".into(), Some(body_without(args, &[]))),
         "start_collection_job" => call(
             Method::POST,
             format!("/collections/{}/items/{}/job", path_id(args, "collection_id")?, path_id(args, "item_id")?),

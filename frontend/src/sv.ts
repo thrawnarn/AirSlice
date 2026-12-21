@@ -1046,4 +1046,13 @@ export const sv: Record<string, string> = {
   "Empty = no warning. AirSlice always warns when the disk is nearly full and refuses a file that would leave less than 1 GB free.": "Tomt = ingen varning. AirSlice varnar alltid när disken är nästan full och vägrar en fil som skulle lämna mindre än 1 GB ledigt.",
   "＋ Save this link to a collection": "＋ Spara länken i en samling",
   "Browse your collections ›": "Bläddra i dina samlingar ›",
+  "Added 1 model from “{0}”": "La till 1 modell från ”{0}”",
+  "Added {0} models from “{1}”": "La till {0} modeller från ”{1}”",
+  "{0} already here": "{0} fanns redan",
+  "{0} left out: the collection is full": "{0} kom inte med: samlingen är full",
+  "A MakerWorld collection link adds every model in it.": "En länk till en MakerWorld-samling lägger till alla modeller i den.",
+  "Every model in the MakerWorld collection is saved as a link. “New collection” takes its name.": "Alla modeller i MakerWorld-samlingen sparas som länkar. ”Ny samling” får samma namn.",
+  "Copying the collection…": "Kopierar samlingen…",
+  "Copy to an AirSlice collection": "Kopiera till en AirSlice-samling",
+  "＋ Copy this MakerWorld collection to AirSlice": "＋ Kopiera MakerWorld-samlingen till AirSlice",
 };

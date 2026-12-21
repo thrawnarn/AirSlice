@@ -67,6 +67,28 @@ interface LocalCollection {
 
 const MODEL_EXTS = ["3mf", "stl", "obj", "step", "stp"];
 
+/** The id of a MakerWorld collection link (makerworld.com/en/collections/123-name). */
+export function makerworldCollection(text: string | null | undefined): string | null {
+  return text?.match(/makerworld\.com(?:\.cn)?\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?collections\/(\d+)/i)?.[1] ?? null;
+}
+
+interface Imported {
+  title: string;
+  added: number;
+  skipped: number;
+  left_out: number;
+}
+
+/** "Added 12 models from “Board games” (3 were already here)". */
+function importedText(i: Imported): string {
+  const parts = [
+    i.added === 1 ? tr("Added 1 model from “{0}”", [i.title]) : tr("Added {0} models from “{1}”", [i.added, i.title]),
+    i.skipped ? tr("{0} already here", [i.skipped]) : null,
+    i.left_out ? tr("{0} left out: the collection is full", [i.left_out]) : null,
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+
 function size(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
   if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
@@ -191,7 +213,8 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
     setBusy("link");
     setError(null);
     try {
-      await api.post(`${path}/links`, { url });
+      const r = await api.post<{ imported?: Imported }>(`${path}/links`, { url });
+      if (r.imported) toast(importedText(r.imported));
       setLink("");
       await load();
     } catch (e) {
@@ -329,7 +352,8 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
             </button>
           </div>
           <small className="faint" style={{ display: "block", marginTop: 8 }}>
-            {tr("Links to MakerWorld, Printables or Thingiverse, or straight to a model file. Uploaded files are kept on the AirSlice server.")}
+            {tr("Links to MakerWorld, Printables or Thingiverse, or straight to a model file. Uploaded files are kept on the AirSlice server.")}{" "}
+            {tr("A MakerWorld collection link adds every model in it.")}
           </small>
           <input
             ref={fileInput}
@@ -385,14 +409,16 @@ export function SaveToCollection({ url, jobId, onClose }: { url?: string; jobId?
       (e) => setError((e as Error).message),
     );
   }, []);
+  const mwCollection = !jobId && makerworldCollection(url);
   async function save(id: string, title: string) {
     setBusy(true);
     setError(null);
     try {
       const r = jobId
         ? await api.post<{ space: Space }>(`collections/${encodeURIComponent(id)}/from-job`, { job_id: jobId })
-        : await api.post<{ space: Space }>(`collections/${encodeURIComponent(id)}/links`, { url });
-      toast(tr("Saved to {0}", [title]));
+        : await api.post<{ space: Space; imported?: Imported }>(`collections/${encodeURIComponent(id)}/links`, { url });
+      const imp = (r as { imported?: Imported }).imported;
+      toast(imp ? importedText(imp) : tr("Saved to {0}", [title]));
       const warn = spaceWarning(r.space);
       if (warn) toast(warn);
       onClose();
@@ -404,6 +430,8 @@ export function SaveToCollection({ url, jobId, onClose }: { url?: string; jobId?
   return (
     <Sheet title={tr("Save to collection")} onClose={onClose}>
       {jobId && <p className="faint small" style={{ marginTop: 0 }}>{tr("An uploaded file is kept on the server; a model from a site is saved as a link.")}</p>}
+      {mwCollection && <p className="faint small" style={{ marginTop: 0 }}>{tr("Every model in the MakerWorld collection is saved as a link. “New collection” takes its name.")}</p>}
+      {busy && mwCollection && <Notice>{tr("Copying the collection…")}</Notice>}
       {space && spaceWarning(space) && <Notice tone="warn">{spaceWarning(space)}</Notice>}
       {error && <Notice tone="err">{error}</Notice>}
       {!list && !error && <p className="faint">{tr("Loading…")}</p>}
@@ -425,6 +453,20 @@ export function SaveToCollection({ url, jobId, onClose }: { url?: string; jobId?
             className="collection-card new-collection"
             disabled={busy}
             onClick={async () => {
+              if (mwCollection) {
+                setBusy(true);
+                setError(null);
+                try {
+                  const r = await api.post<{ collection: LocalCollection; imported: Imported }>("collections/import", { url });
+                  toast(importedText(r.imported));
+                  onClose();
+                  location.hash = `#/explore/l/${r.collection.id}`;
+                } catch (e) {
+                  setError((e as Error).message);
+                  setBusy(false);
+                }
+                return;
+              }
               const c = await newCollection();
               if (c) void save(c.id, c.title);
             }}
@@ -552,6 +594,7 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
   const [models, setModels] = useState<CollectionModel[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [title, setTitle] = useState<string>("");
+  const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -593,6 +636,12 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
       </a>
       <h1 className="page-title">{title || tr("Collection")}</h1>
       {total != null && <p className="faint small" style={{ marginTop: -6 }}>{total === 1 ? tr("1 model") : tr("{0} models", [total.toLocaleString(locale)])}</p>}
+      {/^\d+$/.test(id) && (
+        <button type="button" className="btn small" style={{ marginBottom: 12 }} onClick={() => setSaving(true)}>
+          {tr("Copy to an AirSlice collection")}
+        </button>
+      )}
+      {saving && <SaveToCollection url={`https://makerworld.com/en/collections/${id}`} onClose={() => setSaving(false)} />}
       {error && <NotLinked message={error} />}
       <ul className="model-grid">
         {models.map((m) => (

@@ -180,7 +180,13 @@ screenshots).
   (`StorageSettings::collections_warn_mb`, default 2048, 0 = never) only warn, and the browser asks before an upload that
   crosses them. Kept files are never cleaned up automatically. `jobs/{id}/extras/from-collection` puts an item on a plate;
   `CollectionPicker` lists them first. MCP: `list_airslice_collections`, `get_airslice_collection`, `save_to_collection`,
-  `start_collection_job`.
+  `start_collection_job`, `import_makerworld_collection`.
+  MakerWorld collection links (`makerworld::collection_link`, `makerworld.com/<lang>/collections/<id>-slug`): `GET
+  favorites/{id}` (name, designCnt) and `favorites/{id}/designs` answer without a token for public collections (checked
+  2026-12-21). `POST collections/{id}/links` with such a link imports every model as a link (`import_makerworld`, 50 per
+  page, skips models already there by MakerWorld id, keeps MakerWorld's order); `POST collections/import {url}` makes a new
+  collection with its name. The start page opens a pasted collection link as `#/explore/c/<id>`, which has "Copy to an
+  AirSlice collection".
 - Bambu Studio projects carry values OrcaSlicer's CLI range check refuses (BS 2.8:
   `raft_first_layer_expansion` -1, `wall/sparse_infill/solid_infill_filament` 0,
   `tree_support_wall_count` -1). Orca prints `key: value not in range [..]` and exits

@@ -61,6 +61,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/makerworld/collections/{id}", get(jobs::collection))
         .route("/collections", get(collections::list).post(collections::create))
         .route("/collections/{id}", get(collections::get).put(collections::rename).delete(collections::delete))
+        .route("/collections/import", post(collections::import))
         .route("/collections/{id}/links", post(collections::add_link))
         .route(
             "/collections/{id}/upload",
