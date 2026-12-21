@@ -129,7 +129,9 @@ function Intake({ sharedLink, onSharedConsumed, openJob, defaultPrinter, printer
   const [model, setModel] = useState<ResolvedModel | null>(null);
   const [busy, setBusy] = useState<"" | "resolve" | "upload">("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const pasted = findModelLink(link) ?? (/^https?:\/\/\S+$/.test(link.trim()) ? link.trim() : null);
 
   async function resolve(url: string) {
     setError(null);
@@ -239,8 +241,14 @@ function Intake({ sharedLink, onSharedConsumed, openJob, defaultPrinter, printer
             </button>
           )}
         </div>
+        {pasted && !model && (
+          <button type="button" className="linkish intake-save" onClick={() => setSaving(pasted)} disabled={busy === "upload"}>
+            {tr("＋ Save this link to a collection")}
+          </button>
+        )}
+        {saving && <SaveToCollection url={saving} onClose={() => setSaving(null)} />}
         <a className="intake-collections" href="#/explore">
-          {tr("Browse your MakerWorld collections ›")}
+          {tr("Browse your collections ›")}
         </a>
         <div className="intake-alt faint">
           <span>{tr("Have the file already?")}</span>

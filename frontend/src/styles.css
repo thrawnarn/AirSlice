@@ -756,6 +756,7 @@ a.pc-job-title:hover { text-decoration: underline; }
 .pc-head .pc-sub { white-space: normal; }
 
 /* MakerWorld collections */
+.intake-save { display: block; margin-top: 12px; font-weight: 600; }
 .intake-collections { display: block; margin-top: 12px; font-weight: 600; color: var(--ink); }
 .collections, .model-grid { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 10px; }
 .collections { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }

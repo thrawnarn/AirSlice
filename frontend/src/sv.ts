@@ -1044,4 +1044,6 @@ export const sv: Record<string, string> = {
   "Warn above": "Varna över",
   "Warning limit in GB": "Varningsgräns i GB",
   "Empty = no warning. AirSlice always warns when the disk is nearly full and refuses a file that would leave less than 1 GB free.": "Tomt = ingen varning. AirSlice varnar alltid när disken är nästan full och vägrar en fil som skulle lämna mindre än 1 GB ledigt.",
+  "＋ Save this link to a collection": "＋ Spara länken i en samling",
+  "Browse your collections ›": "Bläddra i dina samlingar ›",
 };
