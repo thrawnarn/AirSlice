@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.15
 
 - AirSlice collections: private collections that live only in AirSlice, shown under Explore like your MakerWorld collections. Paste a link (MakerWorld, Printables, Thingiverse or straight to a model file) or upload 3MF/STL/OBJ/STEP files; uploaded files are kept on the server, with a picture drawn for STL and OBJ. "Save to collection" on model pages and jobs, and right on the start page as soon as a link is pasted, and collections show up when adding a model to the plate.
 - Copy a MakerWorld collection: paste its link (makerworld.com/…/collections/…) into an AirSlice collection, or on the start page, and every model in it is saved as a link. "New collection" takes the MakerWorld collection's name. MakerWorld collections in Explore have "Copy to an AirSlice collection". Public collections work without a linked Bambu account.
