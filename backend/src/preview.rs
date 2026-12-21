@@ -133,6 +133,8 @@ struct Mesh {
     /// Painted filament per triangle (0 = the part's own); empty when
     /// nothing is painted.
     paint: Vec<u8>,
+    /// Its points were merged into a grid (`merge_points`): close, not exact.
+    coarse: bool,
 }
 
 impl Mesh {
@@ -618,6 +620,7 @@ fn read_model<R: std::io::BufRead>(src: R) -> anyhow::Result<ModelFile> {
                 {
                     let (merged, map) = merge_points(&m.positions, COARSE_CELLS);
                     m.positions = merged;
+                    m.coarse = true;
                     remap = Some(map);
                 }
             }
@@ -826,6 +829,104 @@ pub fn object_points(path: &Path, ids: &[String]) -> anyhow::Result<HashMap<Stri
         if !points.is_empty() {
             out.insert(id.clone(), points);
         }
+    }
+    Ok(out)
+}
+
+/// Each object of a project as a variable layer height profile needs it, in
+/// the order OrcaSlicer numbers them (first named by a build item): its
+/// printing faces after the first instance's transform (without moving it),
+/// from z = 0, and its height. `None` for objects not on `plate` (all count
+/// when the file has no plates) and for meshes too detailed to read exactly.
+/// An object's faces for its layer profile, and its height.
+pub type LayerObject = (Vec<crate::layers::Face>, f64);
+
+pub fn layer_objects(path: &Path, plate: u32) -> anyhow::Result<Vec<Option<LayerObject>>> {
+    let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut zip = zip::ZipArchive::new(f).context("not a valid 3MF file")?;
+    let settings = read_zip_text(&mut zip, "Metadata/model_settings.config").map(|t| parse_settings(&t)).unwrap_or_default();
+    let root = read_zip_model(&mut zip, "3D/3dmodel.model")?.ok_or_else(|| anyhow!("the 3MF has no 3D model"))?;
+    let on_plate: Option<Vec<String>> = match settings.plates.iter().find(|(i, _)| *i == plate) {
+        Some((_, instances)) => Some(instances.iter().map(|(o, _)| o.clone()).collect()),
+        None if settings.plates.is_empty() => None,
+        None => bail!("plate {plate} not found in the file"),
+    };
+    // Objects in build order, each with its first item's transform.
+    let mut order: Vec<(String, Tf)> = Vec::new();
+    for (id, tf) in &root.items {
+        if !order.iter().any(|(o, _)| o == id) {
+            order.push((id.clone(), *tf));
+        }
+    }
+    let wanted_ids = |id: &String| on_plate.as_ref().is_none_or(|p| p.contains(id));
+    let mut files: HashMap<String, ModelFile> = HashMap::new();
+    let mut wanted: Vec<String> = order
+        .iter()
+        .filter(|(id, _)| wanted_ids(id))
+        .filter_map(|(id, _)| root.objects.get(id))
+        .flat_map(|o| o.components.iter().map(|c| c.0.clone()))
+        .filter(|p| !p.is_empty())
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    for p in wanted {
+        if let Some(model) = read_zip_model(&mut zip, &p)? {
+            files.insert(p, model);
+        }
+    }
+    let mut out = Vec::new();
+    for (id, item_tf) in &order {
+        let Some(obj) = root.objects.get(id).filter(|_| wanted_ids(id)) else {
+            out.push(None);
+            continue;
+        };
+        // Only the item's turn and scale: Orca measures from the object's own bottom.
+        let mut turn = *item_tf;
+        turn.0[9..].fill(0.0);
+        let mut pieces: Vec<(&Mesh, Tf)> = Vec::new();
+        if let Some(m) = &obj.mesh {
+            pieces.push((m, turn));
+        }
+        for (path, cid, ctf) in &obj.components {
+            if !settings.parts.get(&(id.clone(), cid.clone())).map(|p| p.1).unwrap_or(true) {
+                continue;
+            }
+            let file = if path.is_empty() { Some(&root) } else { files.get(path.as_str()) };
+            if let Some(m) = file.and_then(|f| f.objects.get(cid)).and_then(|o| o.mesh.as_ref()) {
+                pieces.push((m, ctf.then(&turn)));
+            }
+        }
+        if pieces.is_empty() || pieces.iter().any(|(m, _)| m.coarse) {
+            out.push(None);
+            continue;
+        }
+        let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
+        for (m, tf) in pieces {
+            let pts: Vec<[f32; 3]> = m.positions.as_chunks::<3>().0.iter().map(|p| tf.apply(*p)).collect();
+            if m.indices.is_empty() {
+                tris.extend(pts.as_chunks::<3>().0.iter().copied());
+            } else {
+                for t in m.indices.as_chunks::<3>().0 {
+                    if let (Some(a), Some(b), Some(c)) = (pts.get(t[0] as usize), pts.get(t[1] as usize), pts.get(t[2] as usize)) {
+                        tris.push([*a, *b, *c]);
+                    }
+                }
+            }
+        }
+        let lo = tris.iter().flatten().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let hi = tris.iter().flatten().map(|p| p[2]).fold(f32::MIN, f32::max);
+        if tris.is_empty() || hi <= lo {
+            out.push(None);
+            continue;
+        }
+        let faces = tris
+            .iter()
+            .filter_map(|t| {
+                let s = |p: [f32; 3]| [p[0], p[1], p[2] - lo];
+                crate::layers::Face::of(s(t[0]), s(t[1]), s(t[2]))
+            })
+            .collect();
+        out.push(Some((faces, (hi - lo) as f64)));
     }
     Ok(out)
 }

@@ -473,6 +473,19 @@ screenshots).
   header for both paths. Presets live in `Data::slice_presets` (None = defaults).
   `fixtures/gears.3mf` and the "painted" test file don't slice in real Orca; use a real
   MakerWorld project.
+- Variable layer height (`SliceTweaks::variable_layers` detail/balanced/fast/off, `layers.rs`): OrcaSlicer's CLI can't make a
+  profile but slices with one in `Metadata/layer_heights_profile.txt` (`threemf::set_layer_profile`). Format: one line per object,
+  `object_id=<n>|z;h;z;h…`, n = 1-based model object index = the order build items first name objects (not the 3MF id); z from
+  the object's bottom after its first instance's turn/scale; **the last z must be the object's height within 0.001 mm or Orca
+  silently drops it** (found 2026-12-21). `layers::adaptive` ports Orca 2.4.2's `layer_height_profile_adaptive` (Vojtěch's
+  metric, quality lerp min/layer/max, ±0.04 per layer) with a min-segment-tree over 0.001 mm bins instead of rescanning faces;
+  faces from `preview::layer_objects` (plate's objects; a coarse-merged mesh is skipped, its extremes aren't exact). Limits:
+  `min/max_layer_height` from machine.json, layer/first layer from the quick setting, process.json or the project. A bare mesh
+  becomes a project first (same path as copies); mesh + added models skip it. Orca refuses it with organic tree supports
+  (AirSlice's "tree" = default style = organic, so skipped up front) and with a prime tower unless all objects have identical
+  profiles: on an error containing "variable layer height" `slicer.rs` slices once more without the profile and logs why
+  (that retry isn't seen live yet; the test plates didn't get a tower). Checked in real Orca 2.4.2 G-code: sphere 0.08–0.28 mm,
+  MakerWorld A1 project on a P1S, 3-colour cube, copies.
 - Support check: with supports off, OrcaSlicer 2.4.2 runs "Checking support necessity" and puts e.g. "It seems object x
   has floating cantilever. Please re-orient the object or enable support generation." (also floating regions, large
   overhangs) in result.json `sliced_plates[].warning_message`. `slicer::result_warnings` → `SliceOutcome::warnings`,

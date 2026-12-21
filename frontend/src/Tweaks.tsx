@@ -8,6 +8,12 @@ const LAYERS = [0.08, 0.12, 0.16, 0.2, 0.24, 0.28];
 /** Shown outside the folded settings: models with overhangs need them. */
 const SUPPORTS: [string, string][] = [["", "As set up"], ["off", "None"], ["tree", "Tree"], ["normal", "Normal"]];
 const INFILL = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100];
+const VARIABLE: [NonNullable<SliceTweaks["variable_layers"]>, string][] = [
+  ["detail", "Fine detail"],
+  ["balanced", "Balanced"],
+  ["fast", "Faster"],
+  ["off", "Off"],
+];
 
 /** Empty fields keep the profile's or file's own setting. */
 export function cleanTweaks(t: SliceTweaks): SliceTweaks | undefined {
@@ -17,6 +23,7 @@ export function cleanTweaks(t: SliceTweaks): SliceTweaks | undefined {
   if (t.infill != null) out.infill = t.infill;
   if (t.supports) out.supports = t.supports;
   if (t.brim != null) out.brim = t.brim;
+  if (t.variable_layers) out.variable_layers = t.variable_layers;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -27,6 +34,8 @@ export function describeTweaks(t: SliceTweaks): string {
   if (t.infill != null) parts.push(tr("{0} % infill", [t.infill]));
   if (t.supports) parts.push(t.supports === "off" ? tr("no supports") : `${t.supports} supports`);
   if (t.brim != null) parts.push(t.brim ? "brim" : tr("no brim"));
+  if (t.variable_layers === "off") parts.push(tr("even layers"));
+  else if (t.variable_layers) parts.push(tr("variable layers ({0})", [tr(VARIABLE.find(([v]) => v === t.variable_layers)?.[1] ?? t.variable_layers).toLowerCase()]));
   return parts.join(", ");
 }
 
@@ -36,7 +45,7 @@ const matches = (p: SliceTweaks, v: SliceTweaks) => same(p.supports ? p : { ...p
 /** A preset keeps the supports chosen, unless it sets its own. */
 const withPreset = (p: SliceTweaks, v: SliceTweaks): SliceTweaks => ({ ...(cleanTweaks(p) ?? {}), supports: p.supports ?? v.supports });
 
-/** Saved presets plus quick changes to layer height, walls, infill and brim, with supports always shown. */
+/** Saved presets plus quick changes to layer height, variable layers, walls, infill and brim, with supports always shown. */
 export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange: (t: SliceTweaks) => void }) {
   const [presets, setPresets] = useState<SlicePreset[]>([]);
   const [open, setOpen] = useState(false);
@@ -106,6 +115,17 @@ export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange:
             </select>
           </label>
           <label className="field">
+            <span>{tr("Variable layer height")}</span>
+            <select className="input" value={value.variable_layers ?? ""} onChange={(e) => set({ variable_layers: (e.target.value || undefined) as SliceTweaks["variable_layers"] })}>
+              <option value="">{tr("As set up")}</option>
+              {VARIABLE.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {tr(label)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
             <span>{tr("Walls")}</span>
             <select className="input" value={value.walls ?? ""} onChange={(e) => set({ walls: e.target.value ? Number(e.target.value) : undefined })}>
               <option value="">{tr("As set up")}</option>
@@ -136,6 +156,13 @@ export function TweakPicker({ value, onChange }: { value: SliceTweaks; onChange:
             </select>
           </label>
         </div>
+        {value.variable_layers && value.variable_layers !== "off" && (
+          <small className="muted" style={{ display: "block", marginBottom: 8 }}>
+            {value.supports === "tree"
+              ? tr("Variable layer height doesn't work with tree supports in OrcaSlicer, so this slices with even layers.")
+              : tr("Thin layers where the surface slopes gently, thick ones on steep walls. The layer height above is the middle value.")}
+          </small>
+        )}
         <div className="row wrap" style={{ gap: 8 }}>
           <button type="button" className="btn small" onClick={saveAs} disabled={!changed}>
             {tr("Save as preset…")}

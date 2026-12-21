@@ -1494,6 +1494,7 @@ async fn run_slice(
                     bed_type,
                     plates: &printer.plates,
                     overrides: &overrides,
+                    variable_layers: if matches!(plan, Plan::Presliced) { None } else { tweaks.variable_layers.as_deref() },
                     progress: Some(&report),
                     // Copies of a project are laid out again; bare meshes always are.
                     arrange: mesh || copies > 1,
@@ -1577,7 +1578,7 @@ async fn run_slice(
         filament_profile: None,
         preferred_trays: None,
         bed_type: threemf::project_setting(&output, "curr_bed_type"),
-        tweaks: if overrides.is_empty() { Default::default() } else { tweaks },
+        tweaks: if matches!(plan, Plan::Presliced) { Default::default() } else { tweaks },
         options: None,
         files: vec![],
         needs_support: crate::slicer::needs_support(&warnings),

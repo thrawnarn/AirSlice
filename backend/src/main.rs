@@ -17,6 +17,7 @@ mod i18n;
 mod notify;
 mod power;
 mod jobs;
+mod layers;
 mod preview;
 mod prints;
 mod mcp;

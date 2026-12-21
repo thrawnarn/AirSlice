@@ -552,6 +552,8 @@ export interface SliceTweaks {
   infill?: number;
   supports?: "off" | "normal" | "tree";
   brim?: boolean;
+  /** Layer height that follows the model's slopes; "off" also drops a file's own. */
+  variable_layers?: "off" | "detail" | "balanced" | "fast";
 }
 
 export interface SlicePreset extends SliceTweaks {

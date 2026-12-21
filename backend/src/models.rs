@@ -1052,6 +1052,10 @@ pub struct SliceTweaks {
     pub supports: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brim: Option<bool>,
+    /// Variable layer height worked out from the model's slopes: "detail",
+    /// "balanced" or "fast"; "off" also drops a project's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable_layers: Option<String>,
 }
 
 impl SliceTweaks {
@@ -1075,6 +1079,12 @@ impl SliceTweaks {
             && !["off", "normal", "tree"].contains(&s.as_str())
         {
             return Err(format!("unknown support type {s:?}"));
+        }
+        if let Some(v) = &self.variable_layers
+            && v != "off"
+            && crate::layers::quality(v).is_none()
+        {
+            return Err(format!("unknown variable layer height {v:?} (off, detail, balanced or fast)"));
         }
         Ok(())
     }
@@ -1131,6 +1141,11 @@ impl SliceTweaks {
         match self.brim {
             Some(true) => parts.push("brim".into()),
             Some(false) => parts.push("no brim".into()),
+            None => {}
+        }
+        match self.variable_layers.as_deref() {
+            Some("off") => parts.push("no variable layers".into()),
+            Some(v) => parts.push(format!("variable layers ({v})")),
             None => {}
         }
         parts.join(", ")
@@ -1294,7 +1309,7 @@ mod tweak_tests {
 
     #[test]
     fn tweaks_become_settings() {
-        let t = SliceTweaks { layer_height: Some(0.28), walls: Some(4), infill: Some(40), supports: Some("tree".into()), brim: Some(false) };
+        let t = SliceTweaks { layer_height: Some(0.28), walls: Some(4), infill: Some(40), supports: Some("tree".into()), brim: Some(false), variable_layers: None };
         let s = t.settings();
         assert!(s.contains(&("layer_height".into(), "0.28".into())));
         assert!(s.contains(&("wall_loops".into(), "4".into())));
@@ -1305,6 +1320,11 @@ mod tweak_tests {
         assert!(SliceTweaks::default().settings().is_empty());
         assert!(SliceTweaks { layer_height: Some(1.0), ..Default::default() }.validate().is_err());
         assert!(SliceTweaks { supports: Some("x".into()), ..Default::default() }.validate().is_err());
+        let v = SliceTweaks { variable_layers: Some("detail".into()), ..Default::default() };
+        assert!(v.validate().is_ok() && v.settings().is_empty() && !v.is_empty());
+        assert_eq!(v.describe(), "variable layers (detail)");
+        assert!(SliceTweaks { variable_layers: Some("off".into()), ..Default::default() }.validate().is_ok());
+        assert!(SliceTweaks { variable_layers: Some("x".into()), ..Default::default() }.validate().is_err());
     }
 }
 

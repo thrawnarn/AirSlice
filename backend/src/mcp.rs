@@ -155,6 +155,7 @@ fn tools() -> Value {
                     "infill": {"type": "integer", "description": "Sparse infill, percent"},
                     "supports": {"type": "string", "enum": ["off", "normal", "tree"]},
                     "brim": {"type": "boolean"},
+                    "variable_layers": {"type": "string", "enum": ["off", "detail", "balanced", "fast"], "description": "Layer height that follows the model's slopes (thin on gentle slopes, thick on steep walls); off also drops a file's own. Not with tree supports"},
                 }},
             }, "required": ["job_id"]},
             "annotations": {"openWorldHint": false},

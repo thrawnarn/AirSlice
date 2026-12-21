@@ -1172,6 +1172,36 @@ fn rewrite(src: &Path, dest: &Path, names: &[&str], mut edit: impl FnMut(&str, S
     Ok(())
 }
 
+/// Where OrcaSlicer keeps variable layer heights in a project.
+pub const LAYER_PROFILE: &str = "Metadata/layer_heights_profile.txt";
+
+/// Copies the project with `profile` as its variable layer heights
+/// (`layers::profile_file`), or none at all.
+pub fn set_layer_profile(src: &Path, dest: &Path, profile: Option<&str>) -> anyhow::Result<()> {
+    let mut zip = open(src)?;
+    let out = std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
+    let mut w = zip::ZipWriter::new(out);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i)?;
+        if file.name()?.eq_ignore_ascii_case(LAYER_PROFILE) {
+            continue;
+        }
+        w.raw_copy_file(file)?;
+    }
+    if let Some(text) = profile {
+        w.start_file(LAYER_PROFILE, opts)?;
+        std::io::Write::write_all(&mut w, text.as_bytes())?;
+    }
+    w.finish()?;
+    Ok(())
+}
+
+/// The project has variable layer heights of its own.
+pub fn has_layer_profile(path: &Path) -> bool {
+    open(path).is_ok_and(|z| z.file_names().any(|n| n.is_ok_and(|n| n.eq_ignore_ascii_case(LAYER_PROFILE))))
+}
+
 /// The settings OrcaSlicer refused, from lines like
 /// `raft_first_layer_expansion: -1 not in range [0,2147483647]`.
 pub fn rejected_settings(slicer_output: &str) -> Vec<String> {

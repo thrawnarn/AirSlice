@@ -337,6 +337,9 @@ pub struct SliceRequest<'a> {
     pub plates: &'a [String],
     /// Settings to change in the process (or the project's settings).
     pub overrides: &'a [(String, String)],
+    /// Variable layer height (`SliceTweaks::variable_layers`): "off" drops a
+    /// project's own profile, a quality works one out from the slopes.
+    pub variable_layers: Option<&'a str>,
     /// Called with OrcaSlicer's progress while it runs.
     pub progress: Option<&'a (dyn Fn(SliceProgress) + Send + Sync)>,
     /// Filament profiles to slice with, one per project filament slot.
@@ -666,7 +669,8 @@ impl Slicer {
 
         // OrcaSlicer only repeats projects (--repetitions fails on a bare
         // mesh), so make the mesh a project first, with its size and turn.
-        if mesh && req.copies > 1 && !together && !prepared {
+        let variable = req.variable_layers.and_then(crate::layers::quality);
+        if mesh && (req.copies > 1 || variable.is_some()) && !together && !prepared {
             let prep = req.work_dir.join("mesh");
             reset_dir(&prep).await?;
             let mut args = vec!["--export-3mf".to_string(), "mesh.3mf".into()];
@@ -684,6 +688,67 @@ impl Slicer {
             }
             input = project;
             transform = Transform { copies: req.copies, arrange: true, ..Transform::default() };
+        }
+
+        // Variable layer height goes into the project the slice reads.
+        let mut layered = false;
+        match (req.variable_layers, variable) {
+            (Some("off"), _) if is_3mf(&input) && crate::threemf::has_layer_profile(&input) => {
+                let dest = req.work_dir.join("input-layers.3mf");
+                let (src, d) = (input.clone(), dest.clone());
+                tokio::task::spawn_blocking(move || crate::threemf::set_layer_profile(&src, &d, None)).await??;
+                input = dest;
+                notes.push("left out the project's own variable layer heights".into());
+            }
+            (_, Some(_)) if !inputs.is_empty() || !is_3mf(&input) => {
+                notes.push("sliced without variable layer height: it doesn't work on a bare model with other models added".into());
+            }
+            // AirSlice's tree supports are OrcaSlicer's default style, organic.
+            (_, Some(_)) if req.overrides.iter().any(|(k, v)| k == "support_type" && v.starts_with("tree")) => {
+                notes.push("sliced with even layers: OrcaSlicer doesn't do variable layer height with tree supports".into());
+            }
+            (_, Some(quality)) => {
+                let machine_path = req.machine.map(|_| req.work_dir.join("profiles").join("machine.json"));
+                let limits = layer_limits(machine_path.as_deref(), process_path.as_deref(), &input, req.overrides);
+                let dest = req.work_dir.join("input-layers.3mf");
+                let (src, d) = (input.clone(), dest.clone());
+                let made = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+                    let objects = crate::preview::layer_objects(&src, plate)?;
+                    let profiles: Vec<Option<Vec<f64>>> =
+                        objects.iter().map(|o| o.as_ref().map(|(faces, h)| crate::layers::adaptive(faces, *h, limits, quality))).collect();
+                    if profiles.iter().all(Option::is_none) {
+                        return Ok(None);
+                    }
+                    let skipped = objects.iter().filter(|o| o.is_none()).count();
+                    let (mut layers, mut lo, mut hi) = (0, f64::MAX, 0f64);
+                    for p in profiles.iter().flatten() {
+                        let (n, a, b) = crate::layers::summary(p);
+                        layers = layers.max(n);
+                        lo = lo.min(a);
+                        hi = hi.max(b);
+                    }
+                    crate::threemf::set_layer_profile(&src, &d, Some(&crate::layers::profile_file(&profiles)))?;
+                    let mut note = format!("variable layer height: {lo:.2}–{hi:.2} mm, {layers} layers");
+                    if skipped > 0 && profiles.len() > 1 {
+                        note.push_str(&format!(" ({skipped} of {} objects keep even layers)", profiles.len()));
+                    }
+                    Ok(Some(note))
+                })
+                .await?;
+                match made {
+                    Ok(Some(note)) => {
+                        input = dest;
+                        layered = true;
+                        notes.push(note);
+                    }
+                    Ok(None) => notes.push("sliced without variable layer height: the model is too detailed to work it out".into()),
+                    Err(e) => {
+                        tracing::warn!("variable layer height failed: {e:#}");
+                        notes.push("sliced without variable layer height: the model couldn't be read for it".into());
+                    }
+                }
+            }
+            _ => {}
         }
 
         let mut args: Vec<String> = vec!["--slice".into(), plate.to_string()];
@@ -750,6 +815,26 @@ impl Slicer {
                 "sliced without a prime tower: it stood in the way of the models"
             }
             .to_string());
+        }
+
+        // OrcaSlicer refuses variable layers with organic tree supports, and
+        // with a prime tower unless every object has the same layers.
+        if layered && run.error.as_deref().is_some_and(|e| e.to_lowercase().contains(VARIABLE_REFUSED)) {
+            let src = PathBuf::from(args.last().cloned().unwrap_or_default());
+            let dest = req.work_dir.join("input-even-layers.3mf");
+            let d = dest.clone();
+            tokio::task::spawn_blocking(move || crate::threemf::set_layer_profile(&src, &d, None)).await??;
+            *args.last_mut().unwrap() = dest.to_string_lossy().into_owned();
+            let why = if run.error.as_deref().is_some_and(|e| e.contains("Organic")) {
+                "OrcaSlicer doesn't do it with organic tree supports"
+            } else {
+                "the prime tower needs the same layers for every object"
+            };
+            reset_dir(&out_dir).await?;
+            tracing::info!("retrying without variable layer height");
+            run = self.run(&args, req.work_dir, &out_dir, req.progress).await?;
+            notes.retain(|n| !n.starts_with("variable layer height:"));
+            notes.push(format!("sliced with even layers: {why}"));
         }
 
         let Run { status, text, log_tail, error, output, warnings } = run;
@@ -1123,6 +1208,8 @@ impl Transform {
 const BED_TYPE: &str = "curr_bed_type";
 const PRIME_TOWER: &str = "enable_prime_tower";
 const BRIM_TYPE: &str = "brim_type";
+/// OrcaSlicer's refusals of a variable layer height profile.
+const VARIABLE_REFUSED: &str = "variable layer height";
 /// Part of OrcaSlicer's error for G-code outside the bed.
 const TOWER_OFF_BED: &str = "unprintable area";
 /// Part of OrcaSlicer's error for paths that cross, usually the prime tower's.
@@ -1165,6 +1252,30 @@ async fn reset_dir(dir: &Path) -> anyhow::Result<()> {
 
 fn json_setting(bytes: &[u8], key: &str) -> Option<String> {
     first_string(serde_json::from_slice::<Value>(bytes).ok()?.get(key))
+}
+
+/// The layer heights a variable profile works within: the quick setting,
+/// else the process profile, else the project's settings; min and max from
+/// the printer profile (the nozzle's limits).
+fn layer_limits(machine: Option<&Path>, process: Option<&Path>, input: &Path, set: &[(String, String)]) -> crate::layers::Limits {
+    let file = |p: Option<&Path>| p.and_then(|p| std::fs::read(p).ok());
+    let (machine, process) = (file(machine), file(process));
+    let project = is_3mf(input);
+    let value = |bytes: &Option<Vec<u8>>, key: &str| -> Option<f64> {
+        let v = match bytes {
+            Some(b) => json_setting(b, key),
+            None if project => crate::threemf::project_setting(input, key),
+            None => None,
+        };
+        v.and_then(|v| v.trim().parse().ok())
+    };
+    let chosen = |key: &str| set.iter().rev().find(|(k, _)| k == key).and_then(|(_, v)| v.parse().ok());
+    crate::layers::Limits::new(
+        chosen("initial_layer_print_height").or_else(|| value(&process, "initial_layer_print_height")),
+        chosen("layer_height").or_else(|| value(&process, "layer_height")),
+        value(&machine, "min_layer_height"),
+        value(&machine, "max_layer_height"),
+    )
 }
 
 /// Layer heights belong to the preset: they're only carried when the chosen
@@ -1314,6 +1425,7 @@ mod tests {
             process: None,
             bed_type: None,
             overrides: &[],
+            variable_layers: None,
             plates: &[],
             progress: None,
             filaments: &[],
