@@ -223,6 +223,11 @@ pub struct CollectionModel {
 pub struct CollectionPage {
     pub total: u64,
     pub models: Vec<CollectionModel>,
+    /// It's on makerworld.com.cn.
+    pub china: bool,
+    /// The collection's name, with the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 fn collection(v: &Value, kind: &'static str) -> Option<Collection> {
@@ -275,15 +280,27 @@ pub fn collection_link(url: &str) -> Option<(String, bool)> {
     Some((c[2].to_string(), c.get(1).is_some()))
 }
 
+/// `get_json` for something that may be public: with the account's token when
+/// there is one, and without it if that is refused. An expired sign-in
+/// shouldn't stop what needs none.
+async fn get_public(client: &reqwest::Client, url: &str, token: Option<&str>) -> anyhow::Result<Value> {
+    let Some(t) = token.filter(|t| !t.is_empty()) else { return get_json(client, url, None).await };
+    match get_json(client, url, Some(t)).await {
+        Ok(v) => Ok(v),
+        // What the account was told says more than what a stranger is.
+        Err(e) => get_json(client, url, None).await.map_err(|_| e),
+    }
+}
+
 /// A collection's name and model count. Public collections answer without a token.
 pub async fn collection_info(client: &reqwest::Client, china: bool, token: Option<&str>, id: &str) -> anyhow::Result<(String, u64)> {
-    let v = get_json(client, &format!("{}/v1/design-service/favorites/{id}", api_base(china)), token).await?;
+    let v = get_public(client, &format!("{}/v1/design-service/favorites/{id}", api_base(china)), token).await?;
     let title = s(v.get("titleTranslated")).or_else(|| s(v.get("title"))).unwrap_or_else(|| format!("Collection {id}"));
     Ok((title, v.get("designCnt").and_then(|n| n.as_u64()).unwrap_or(0)))
 }
 
-/// A page of a collection's models; `token` may be empty for a public collection.
-pub async fn collection_models(client: &reqwest::Client, china: bool, token: &str, id: &str, offset: u32, limit: u32) -> anyhow::Result<CollectionPage> {
+/// A page of a collection's models; public collections need no token.
+pub async fn collection_models(client: &reqwest::Client, china: bool, token: Option<&str>, id: &str, offset: u32, limit: u32) -> anyhow::Result<CollectionPage> {
     let base = format!("{}/v1/design-service", api_base(china));
     let limit = limit.clamp(1, 50);
     let url = if id == "downloads" {
@@ -294,7 +311,7 @@ pub async fn collection_models(client: &reqwest::Client, china: bool, token: &st
         }
         format!("{base}/favorites/{id}/designs?limit={limit}&offset={offset}")
     };
-    let v = get_json(client, &url, Some(token).filter(|t| !t.is_empty())).await?;
+    let v = get_public(client, &url, token).await?;
     let site = if china { "https://makerworld.com.cn" } else { "https://makerworld.com" };
     let models: Vec<CollectionModel> = v
         .get("hits")
@@ -314,7 +331,7 @@ pub async fn collection_models(client: &reqwest::Client, china: bool, token: &st
         })
         .collect();
     let total = v.get("total").and_then(|n| n.as_u64()).unwrap_or(models.len() as u64);
-    Ok(CollectionPage { total, models })
+    Ok(CollectionPage { total, models, china, title: None })
 }
 
 /// What a model page shows: description (translated when MakerWorld has

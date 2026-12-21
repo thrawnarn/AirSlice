@@ -329,7 +329,7 @@ export const sv: Record<string, string> = {
   "Other": "Annat",
   "Password": "Lösenord",
   "Password and sign-out": "Lösenord och utloggning",
-  "Password changed": "Lösenordet är bytt",
+  "Password changed. Other browsers are signed out.": "Lösenordet är bytt. Andra webbläsare är utloggade.",
   "Password set": "Lösenordet är sparat",
   "Paste link": "Klistra in länk",
   "Pause": "Pausa",

@@ -45,6 +45,13 @@ pub struct BambuAccount {
     pub updated_at: Option<i64>,
 }
 
+impl BambuAccount {
+    /// The sign-in, when it's for that site: the other one refuses it.
+    pub fn token_for(&self, china: bool) -> Option<String> {
+        self.token.clone().filter(|t| !t.is_empty() && (self.region == "china") == china)
+    }
+}
+
 fn default_region() -> String {
     "global".into()
 }
@@ -130,7 +137,7 @@ impl Printer {
 
 // ---------------------------------------------------------------- jobs
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Makerworld,
@@ -1034,6 +1041,9 @@ pub struct PlateExtra {
     /// It has several filaments in the file, and prints in one here.
     #[serde(default)]
     pub multicolor: bool,
+    /// The file in an AirSlice collection it came from, as `Job::collection_item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_item: Option<String>,
 }
 
 /// Quick changes to the print settings; unset fields keep the profile's or
@@ -1275,6 +1285,8 @@ impl Job {
         self.push_log(format!("Failed: {err}"));
         self.error = Some(err);
         self.state = JobState::Failed;
+        // Tried again by hand, it doesn't print by itself.
+        self.auto = false;
     }
 }
 

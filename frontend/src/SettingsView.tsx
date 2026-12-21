@@ -4,7 +4,7 @@ import { currentEndpoint, enablePush, pushBlocker } from "./push";
 import type { ApiKey, ConnectionSettings, CostSettings, Info, NotifySettings, NotifyTarget, Printer } from "./types";
 import { PrinterSettings } from "./PrintersView";
 import { forgetCostSettings } from "./Trays";
-import { Notice, timeAgo, toast } from "./ui";
+import { Notice, fmtSize, timeAgo, toast } from "./ui";
 import { type LangChoice, langChoice, tr, setLangChoice } from "./i18n";
 
 type Bambu = { linked: boolean; valid: boolean | null; email: string | null; region: string; updated_at: number | null };
@@ -479,11 +479,6 @@ function Costs() {
 
 type StorageInfo = { keep_files_days: number; keep_files_count: number; collections_warn_mb: number; collections_bytes: number; used_bytes: number; jobs_with_files: number; jobs_cleaned: number; free_bytes: number; total_bytes: number };
 
-function gb(bytes: number): string {
-  if (bytes < 1e9) return `${Math.round(bytes / 1e6)} MB`;
-  return `${(bytes / 1e9).toFixed(1)} GB`;
-}
-
 function Storage() {
   const [info, setInfo] = useState<StorageInfo | null>(null);
   const [days, setDays] = useState("");
@@ -524,7 +519,7 @@ function Storage() {
     setError(null);
     try {
       const r = await api.post<{ jobs: number; bytes: number }>("settings/storage/clean");
-      toast(r.jobs ? tr("Removed the files of {0} jobs ({1})", [r.jobs, gb(r.bytes)]) : tr("Nothing old enough to remove"));
+      toast(r.jobs ? tr("Removed the files of {0} jobs ({1})", [r.jobs, fmtSize(r.bytes)]) : tr("Nothing old enough to remove"));
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -539,10 +534,10 @@ function Storage() {
       <h2>{tr("Storage")}</h2>
       <form className="panel" onSubmit={save}>
         <p style={{ marginTop: 0 }}>
-          {tr("AirSlice uses")} <b>{gb(info.used_bytes)}</b> for {info.jobs_with_files} jobs.
+          {tr("AirSlice uses")} <b>{fmtSize(info.used_bytes)}</b> for {info.jobs_with_files} jobs.
           {info.total_bytes > 0 && (
             <span className="muted">
-              {tr(" {0} of {1} free on the disk.", [gb(info.free_bytes), gb(info.total_bytes)])}
+              {tr(" {0} of {1} free on the disk.", [fmtSize(info.free_bytes), fmtSize(info.total_bytes)])}
             </span>
           )}
         </p>
@@ -563,7 +558,7 @@ function Storage() {
         <div className="field">
           <span>{tr("Files kept in collections")}</span>
           <p className="muted" style={{ margin: "0 0 6px" }}>
-            {tr("They use {0}. They're never removed automatically.", [gb(info.collections_bytes)])}
+            {tr("They use {0}. They're never removed automatically.", [fmtSize(info.collections_bytes)])}
           </p>
           <div className="row wrap" style={{ gap: 8 }}>
             <span className="muted">{tr("Warn above")}</span>
@@ -1391,7 +1386,7 @@ function Account({
     setError(null);
     try {
       await api.post("auth/password", { current: firstFromHa ? "" : current, new: next });
-      toast(firstFromHa ? tr("Password set") : tr("Password changed"));
+      toast(firstFromHa ? tr("Password set") : tr("Password changed. Other browsers are signed out."));
       setIsSet(true);
       setCurrent("");
       setNext("");

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "./api";
-import { Notice, Sheet, remoteImg, toast } from "./ui";
+import { Notice, Sheet, fmtSize, remoteImg, toast } from "./ui";
 import { locale, tr } from "./i18n";
 import type { Job } from "./types";
 
@@ -69,9 +69,11 @@ interface LocalCollection {
 
 const MODEL_EXTS = ["3mf", "stl", "obj", "step", "stp"];
 
-/** The id of a MakerWorld collection link (makerworld.com/en/collections/123-name). */
+/** The collection of a MakerWorld link (makerworld.com/en/collections/123-name)
+ * as `#/explore/c/` takes it: its id and site, "123.com" or "123.cn". */
 export function makerworldCollection(text: string | null | undefined): string | null {
-  return text?.match(/makerworld\.com(?:\.cn)?\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?collections\/(\d+)/i)?.[1] ?? null;
+  const m = text?.match(/makerworld\.com(\.cn)?\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?collections\/(\d+)/i);
+  return m ? `${m[2]}${m[1] ? ".cn" : ".com"}` : null;
 }
 
 interface Imported {
@@ -91,16 +93,10 @@ function importedText(i: Imported): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-function size(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
-}
-
 /** What to say about the disk, or null when all is well. */
 export function spaceWarning(s: Space): string | null {
-  if (s.low_disk) return tr("The disk is nearly full: {0} free. Remove files you don't need from collections or old jobs.", [size(s.free_bytes)]);
-  if (s.over_limit) return tr("Files in collections use {0}, more than the {1} you set under Settings → Storage.", [size(s.used_bytes), size(s.limit_bytes)]);
+  if (s.low_disk) return tr("The disk is nearly full: {0} free. Remove files you don't need from collections or old jobs.", [fmtSize(s.free_bytes)]);
+  if (s.over_limit) return tr("Files in collections use {0}, more than the {1} you set under Settings → Storage.", [fmtSize(s.used_bytes), fmtSize(s.limit_bytes)]);
   return null;
 }
 
@@ -111,7 +107,7 @@ function roomFor(files: File[], s: Space): boolean {
     toast(
       s.max_file_bytes >= 512 * 1024 * 1024
         ? tr("{0} is too large: AirSlice keeps files up to 512 MB.", [big.name])
-        : tr("Not enough disk space for {0} ({1}). Only {2} is free.", [big.name, size(big.size), size(s.free_bytes)]),
+        : tr("Not enough disk space for {0} ({1}). Only {2} is free.", [big.name, fmtSize(big.size), fmtSize(s.free_bytes)]),
     );
     return false;
   }
@@ -119,10 +115,10 @@ function roomFor(files: File[], s: Space): boolean {
   const after = s.used_bytes + total;
   const freeAfter = s.free_bytes - total;
   if (s.limit_bytes > 0 && after > s.limit_bytes) {
-    return confirm(tr("Files in collections will use {0}, more than your limit of {1}. Keep {2} anyway?", [size(after), size(s.limit_bytes), size(total)]));
+    return confirm(tr("Files in collections will use {0}, more than your limit of {1}. Keep {2} anyway?", [fmtSize(after), fmtSize(s.limit_bytes), fmtSize(total)]));
   }
-  if (s.total_bytes > 0 && (freeAfter < 5e9 || freeAfter < s.total_bytes / 10)) {
-    return confirm(tr("Only {0} will be left on the disk. Keep {1} anyway?", [size(Math.max(0, freeAfter)), size(total)]));
+  if (s.total_bytes > 0 && (freeAfter < 5 * 1024 ** 3 || freeAfter < s.total_bytes / 10)) {
+    return confirm(tr("Only {0} will be left on the disk. Keep {1} anyway?", [fmtSize(Math.max(0, freeAfter)), fmtSize(total)]));
   }
   return true;
 }
@@ -135,9 +131,9 @@ function SpaceLine({ space, bytes }: { space: Space; bytes?: number }) {
       <p className="faint small" style={{ margin: "0 0 12px" }}>
         {bytes != null
           ? bytes > 0
-            ? tr("Files here: {0} · all collections {1} · {2} free on the disk", [size(bytes), size(space.used_bytes), size(space.free_bytes)])
-            : tr("Links only, no files kept · {0} free on the disk", [size(space.free_bytes)])
-          : space.used_bytes > 0 && tr("Kept files: {0} · {1} free on the disk", [size(space.used_bytes), size(space.free_bytes)])}
+            ? tr("Files here: {0} · all collections {1} · {2} free on the disk", [fmtSize(bytes), fmtSize(space.used_bytes), fmtSize(space.free_bytes)])
+            : tr("Links only, no files kept · {0} free on the disk", [fmtSize(space.free_bytes)])
+          : space.used_bytes > 0 && tr("Kept files: {0} · {1} free on the disk", [fmtSize(space.used_bytes), fmtSize(space.free_bytes)])}
       </p>
     </>
   );
@@ -172,7 +168,7 @@ function PrintedBadge({ item }: { item: LocalItem }) {
 
 function itemMeta(item: LocalItem): string {
   const where = item.kind === "file" ? tr("Kept here") : item.kind === "link" ? tr("File link") : SITE[item.source] ?? "";
-  return [item.author, where, item.kind === "file" && item.size_bytes ? size(item.size_bytes) : null].filter(Boolean).join(" · ");
+  return [item.author, where, item.kind === "file" && item.size_bytes ? fmtSize(item.size_bytes) : null].filter(Boolean).join(" · ");
 }
 
 const SITE: Record<string, string> = { makerworld: "MakerWorld", printables: "Printables", thingiverse: "Thingiverse" };
@@ -266,7 +262,7 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
     }
   }
   async function open(item: LocalItem) {
-    if (editing) return;
+    if (editing || busy) return;
     if (item.kind === "page") {
       openModel(item.url);
       return;
@@ -303,7 +299,7 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
     if (!c) return;
     const files = c.items.filter((i) => i.kind === "file").length;
     const ask = files
-      ? tr("Delete “{0}” and its {1} kept files ({2})?", [c.title, files, size(c.bytes)])
+      ? tr("Delete “{0}” and its {1} kept files ({2})?", [c.title, files, fmtSize(c.bytes)])
       : tr("Delete “{0}”?", [c.title]);
     if (!confirm(ask)) return;
     try {
@@ -406,7 +402,7 @@ function LocalCollectionPage({ id, openModel, openJob }: { id: string; openModel
       <ul className="model-grid">
         {c?.items.filter((m) => show === "all" || (show === "done" ? m.printed.count > 0 : !m.printed.count)).map((m) => (
           <li key={m.id} className="model-cell">
-            <button type="button" className={`model-card ${m.printed.count ? "was-printed" : ""}`} onClick={() => void open(m)} disabled={busy !== "" && busy !== m.id}>
+            <button type="button" className={`model-card ${m.printed.count ? "was-printed" : ""}`} onClick={() => void open(m)} disabled={busy !== ""}>
               <ItemPicture item={m} />
               <PrintedBadge item={m} />
               <span className="model-card-title">{busy === m.id ? tr("Opening…") : m.title}</span>
@@ -564,7 +560,7 @@ function CollectionList() {
                 <div className="collection-meta">
                   <span className="ellipsis collection-title">{c.title}</span>
                   <span className="faint small">
-                    {[c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)]), c.printed ? tr("{0} printed", [c.printed]) : null, c.bytes ? size(c.bytes) : null].filter(Boolean).join(" · ")}
+                    {[c.count === 1 ? tr("1 model") : tr("{0} models", [c.count.toLocaleString(locale)]), c.printed ? tr("{0} printed", [c.printed]) : null, c.bytes ? fmtSize(c.bytes) : null].filter(Boolean).join(" · ")}
                   </span>
                 </div>
               </a>
@@ -620,10 +616,13 @@ function CollectionList() {
   );
 }
 
-function CollectionModels({ id, openModel }: { id: string; openModel: (url: string) => void }) {
+/** `route`: an id from the account's list, or one from a link with its site ("123.cn"). */
+function CollectionModels({ id: route, openModel }: { id: string; openModel: (url: string) => void }) {
+  const [, id, site] = route.match(/^(.*?)(?:\.(com|cn))?$/) ?? [route, route];
+  const [china, setChina] = useState(site === "cn");
   const [models, setModels] = useState<CollectionModel[]>([]);
   const [total, setTotal] = useState<number | null>(null);
-  const [title, setTitle] = useState<string>("");
+  const [title, setTitle] = useState<string>(id === "downloads" ? tr("Downloads") : "");
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -636,7 +635,11 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
   async function load(offset: number) {
     setBusy(true);
     try {
-      const page = await api.get<{ total: number; models: CollectionModel[] }>(`makerworld/collections/${encodeURIComponent(id)}?offset=${offset}&limit=${PAGE}`);
+      const page = await api.get<{ total: number; models: CollectionModel[]; china: boolean; title?: string }>(
+        `makerworld/collections/${encodeURIComponent(id)}?offset=${offset}&limit=${PAGE}${site ? `&china=${site === "cn"}` : ""}`,
+      );
+      if (page.title) setTitle(page.title);
+      setChina(page.china);
       setModels((m) => (offset === 0 ? page.models : [...m, ...page.models.filter((x) => !m.some((y) => y.id === x.id))]));
       setTotal(page.total);
       setNext(offset + PAGE);
@@ -649,15 +652,8 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
   }
   useEffect(() => {
     void load(0);
-    // The name, from the list (cheap: one request, no models).
-    loadList()
-      .then((l) => {
-        const c = l.find((x) => x.id === id);
-        setTitle(c ? (c.kind === "downloads" ? tr("Downloads") : c.title) : "");
-      })
-      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [route]);
 
   return (
     <main className="page">
@@ -671,7 +667,7 @@ function CollectionModels({ id, openModel }: { id: string; openModel: (url: stri
           {tr("Copy to an AirSlice collection")}
         </button>
       )}
-      {saving && <SaveToCollection url={`https://makerworld.com/en/collections/${id}`} onClose={() => setSaving(false)} />}
+      {saving && <SaveToCollection url={`https://makerworld.com${china ? ".cn" : ""}/en/collections/${id}`} onClose={() => setSaving(false)} />}
       {error && <NotLinked message={error} />}
       <ul className="model-grid">
         {models.map((m) => (

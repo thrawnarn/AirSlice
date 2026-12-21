@@ -58,13 +58,18 @@ pub async fn get_job(state: &Shared, id: &str) -> Option<Job> {
 
 /// Apply `f` to a job and persist. Returns the updated job.
 pub async fn update_job(state: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> anyhow::Result<Job> {
+    change_job(state, id, f).await.map(|(job, _)| job)
+}
+
+/// `update_job`, with what `f` returns: for a step that depends on the state
+/// the job is in at that very moment.
+async fn change_job<R>(state: &Shared, id: &str, f: impl FnOnce(&mut Job) -> R) -> anyhow::Result<(Job, R)> {
     state
         .store
-        .update(|d| {
-            let job = d.jobs.iter_mut().find(|j| j.id == id)?;
-            f(job);
+        .update_job(id, |job| {
+            let r = f(job);
             job.updated_at = now();
-            Some(job.clone())
+            r
         })
         .await?
         .ok_or_else(|| anyhow!("job not found"))
@@ -233,6 +238,11 @@ pub async fn recover(state: &Shared) -> anyhow::Result<()> {
                 j.fail("interrupted by a restart — try again");
                 j.auto_queue = false;
             }
+            // Printing by itself is for the slice it was asked with. Jobs from
+            // before 0.4.15 kept the mark, and printed when sliced by hand.
+            for j in d.jobs.iter_mut() {
+                j.auto = false;
+            }
             // Places held while slicing: the slicing is gone with the restart.
             let jobs = &d.jobs;
             d.queue.retain(|q| jobs.iter().any(|j| j.id == q.job_id && matches!(j.state, JobState::Queued | JobState::Sliced)));
@@ -395,26 +405,35 @@ pub(crate) async fn insert_job(state: &Shared, job: &Job) -> anyhow::Result<()> 
         .store
         .update(|d| {
             d.jobs.insert(0, job);
-            let mut removed = Vec::new();
-            // Drop the oldest jobs, but never favourites, queued ones or
-            // prints that ran: those are the print history.
-            while d.jobs.iter().filter(|j| !is_print_record(j)).count() > max {
-                let Some(pos) = d
-                    .jobs
-                    .iter()
-                    .rposition(|j| !j.favorite && j.state != JobState::Queued && !j.state.in_use() && !is_print_record(j))
-                else {
-                    break;
-                };
-                removed.push(d.jobs.remove(pos).id);
-            }
-            removed
+            drop_oldest(&mut d.jobs, max)
         })
         .await?;
     for id in removed {
         let _ = tokio::fs::remove_dir_all(job_dir(state, &id)).await;
     }
     Ok(())
+}
+
+/// Drop the oldest jobs over `max` after one was put first; returns their ids.
+/// Never favourites, queued ones or prints that ran (the print history), nor
+/// the new job, the one it was copied from, or those about to be sliced for
+/// the queue ("Queue all plates" makes them all before slicing the first).
+fn drop_oldest(jobs: &mut Vec<Job>, max: usize) -> Vec<String> {
+    let from = jobs.first().and_then(|j| j.copied_from.clone());
+    let mut removed = Vec::new();
+    while jobs.iter().filter(|j| !is_print_record(j)).count() > max {
+        let Some(pos) = jobs.iter().rposition(|j| {
+            let held = matches!(j.state, JobState::Queued) || j.state.in_use() || (j.auto_queue && j.state == JobState::Ready);
+            !held && !j.favorite && !is_print_record(j) && from.as_deref() != Some(j.id.as_str())
+        }) else {
+            break;
+        };
+        if pos == 0 {
+            break;
+        }
+        removed.push(jobs.remove(pos).id);
+    }
+    removed
 }
 
 /// A print that ended: part of the history for good, unless someone removes it.
@@ -641,7 +660,7 @@ async fn register_extra(state: &Shared, id: &str, mut extra: PlateExtra) -> anyh
 fn new_extra(source: Source, url: String, title: String, cover: Option<String>, file: &ModelFile) -> PlateExtra {
     let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
     let input_file = input_name(&file.name, &file.kind).replacen("input", &id, 1);
-    PlateExtra { id, title, source, model_url: url, cover, input_file, kind: String::new(), plates: vec![], multicolor: false }
+    PlateExtra { id, title, source, model_url: url, cover, input_file, kind: String::new(), plates: vec![], multicolor: false, collection_item: None }
 }
 
 /// Add a model from a link to the job's plate. Done when this returns.
@@ -702,7 +721,8 @@ pub async fn add_extra_from_job(state: &Shared, id: &str, from: &str) -> anyhow:
         }
         return add_extra(state, id, &old.model_url, Some(&old.file.id)).await;
     }
-    let extra = new_extra(old.source, old.model_url.clone(), old.model_title.clone(), old.model_cover.clone(), &old.file);
+    let mut extra = new_extra(old.source, old.model_url.clone(), old.model_title.clone(), old.model_cover.clone(), &old.file);
+    extra.collection_item = old.collection_item.clone();
     let dir = job_dir(state, id).join("extras");
     tokio::fs::create_dir_all(&dir).await?;
     if let Some(p) = path {
@@ -711,11 +731,12 @@ pub async fn add_extra_from_job(state: &Shared, id: &str, from: &str) -> anyhow:
     register_extra(state, id, extra).await
 }
 
-/// Add a file kept on this server (a collection's file) to the job's plate.
-pub async fn add_extra_from_file(state: &Shared, id: &str, title: &str, file_name: &str, src: &std::path::Path) -> anyhow::Result<Job> {
+/// Add a file kept on this server (a collection's file, `item`) to the job's plate.
+pub async fn add_extra_from_file(state: &Shared, id: &str, title: &str, file_name: &str, src: &std::path::Path, item: String) -> anyhow::Result<Job> {
     job_for_extras(state, id).await?;
     let (_, file) = uploaded_file(file_name)?;
-    let extra = new_extra(Source::Upload, String::new(), title.to_string(), None, &file);
+    let mut extra = new_extra(Source::Upload, String::new(), title.to_string(), None, &file);
+    extra.collection_item = Some(item);
     let dir = job_dir(state, id).join("extras");
     tokio::fs::create_dir_all(&dir).await?;
     tokio::fs::copy(src, dir.join(&extra.input_file)).await.context("copying the model")?;
@@ -1066,6 +1087,9 @@ async fn tray_choice(state: &Shared, printer: &Printer, inspection: &Inspection,
 }
 
 pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Result<Job> {
+    // Until the job says Slicing: a second slice, or a print, at the same
+    // moment would work on the same files.
+    let Some(claim) = Claim::take(&STARTING, id) else { bail!("this job is already being sliced or sent") };
     let job = get_job(state, id).await.ok_or_else(|| anyhow!("job not found"))?;
     if job.state.in_use() {
         bail!("{}", busy_text(job.state));
@@ -1240,6 +1264,8 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
             .await?;
     }
 
+    drop(claim);
+
     let expected_objects = match &keep {
         Some(k) => k.len() as u32,
         None => inspection.plates.iter().find(|p| p.index == plate).map(|p| p.object_count).unwrap_or(0),
@@ -1316,15 +1342,17 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         // OrcaSlicer found overhangs that print in the air without supports:
         // a person decides, unless they turned supports off on purpose.
         let held = job.slice.as_ref().is_some_and(|s| s.needs_support && s.tweaks.supports.is_none());
-        if job.auto && held {
+        // Once: sliced again by hand it waits for a person, as the last print
+        // may still be on the plate.
+        let auto = change_job(&st, &id, |j| std::mem::take(&mut j.auto)).await.is_ok_and(|(_, was)| was);
+        if auto && held {
             let _ = update_job(&st, &id, |j| {
-                j.auto = false;
                 j.push_log("Not started: OrcaSlicer says this model needs supports. Slice it again with supports, or start it as it is.");
             })
             .await;
             return;
         }
-        if job.auto {
+        if auto {
             let opts = job.auto_print.clone().unwrap_or_default();
             if let Err(e) = print(&st, &id, opts).await {
                 fail(&st, &id, &e).await;
@@ -1621,8 +1649,8 @@ fn busy_text(s: JobState) -> String {
     }
 }
 
-/// Job ids with something running for them: `print` deciding how to send,
-/// or a `wait_and_send` loop. One of each per job at a time.
+/// Job ids with something running for them: `slice` or `print` deciding how
+/// to go ahead, or a `wait_and_send` loop. One of each per job at a time.
 static STARTING: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 static WAITING: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
 
@@ -1650,8 +1678,10 @@ pub async fn print(state: &Shared, id: &str, opts: PrintOptions) -> anyhow::Resu
     // claim lasts until the job is Uploading or Waiting, which is busy.
     let Some(_claim) = Claim::take(&STARTING, id) else { bail!("this print is already being sent") };
     let job = get_job(state, id).await.ok_or_else(|| anyhow!("job not found"))?;
-    if job.state.is_busy() {
-        bail!("job is busy ({:?})", job.state);
+    // On a printer that dropped off the network it would go to Waiting, and
+    // nothing would follow the print that is running.
+    if job.state.in_use() {
+        bail!("{}", busy_text(job.state));
     }
     if job.files_removed {
         bail!("{FILES_REMOVED}");
@@ -1861,17 +1891,31 @@ async fn end_print(state: &Shared, id: &str, outcome: PrintOutcome, code: Option
 
 /// Stop waiting for an offline printer; the job goes back to "sliced".
 pub async fn cancel_wait(state: &Shared, id: &str) -> anyhow::Result<Job> {
-    let job = get_job(state, id).await.ok_or_else(|| anyhow!("job not found"))?;
-    if job.state != JobState::Waiting {
+    let (job, waited) = change_job(state, id, |j| stop_waiting(j, "Stopped waiting for the printer").is_some()).await?;
+    if !waited {
         bail!("this print isn't waiting for the printer");
     }
-    update_job(state, id, |j| {
-        j.state = JobState::Sliced;
-        j.waiting_until = None;
-        j.pending_print = None;
-        j.push_log("Stopped waiting for the printer");
-    })
-    .await
+    Ok(job)
+}
+
+/// Take a waiting job back to "sliced"; what to print it with. `None`, and
+/// nothing changed, when it isn't waiting (any more).
+fn stop_waiting(j: &mut Job, why: &str) -> Option<PrintOptions> {
+    if j.state != JobState::Waiting {
+        return None;
+    }
+    j.state = JobState::Sliced;
+    j.waiting_until = None;
+    j.push_log(why);
+    Some(j.pending_print.take().unwrap_or_default())
+}
+
+/// `fail` for a job that waits for its printer, unless a person stopped the
+/// waiting meanwhile.
+async fn fail_waiting(state: &Shared, id: &str, err: &anyhow::Error) {
+    if get_job(state, id).await.is_some_and(|j| j.state == JobState::Waiting) {
+        fail(state, id, err).await;
+    }
 }
 
 /// Watch an offline printer for a waiting job: send as soon as it is back,
@@ -1895,9 +1939,9 @@ async fn wait_and_send_inner(state: Shared, id: String) {
         let printer = match job.slice.as_ref().map(|s| s.printer_id.clone()) {
             Some(pid) => match find_printer(&state, Some(&pid)).await {
                 Ok(p) => p,
-                Err(e) => return fail(&state, &id, &e).await,
+                Err(e) => return fail_waiting(&state, &id, &e).await,
             },
-            None => return fail(&state, &id, &anyhow!("the sliced file is gone")).await,
+            None => return fail_waiting(&state, &id, &anyhow!("the sliced file is gone")).await,
         };
         if state.printers.status(&printer.id).await.connected {
             // The printer sends its full state (trays included) right after
@@ -1924,16 +1968,12 @@ async fn wait_and_send_inner(state: Shared, id: String) {
                         printer.name,
                         status.state.unwrap_or_default()
                     );
-                    return fail(&state, &id, &err).await;
+                    return fail_waiting(&state, &id, &err).await;
                 }
-                let opts = job.pending_print.clone().unwrap_or_default();
-                let _ = update_job(&state, &id, |j| {
-                    j.state = JobState::Sliced;
-                    j.waiting_until = None;
-                    j.pending_print = None;
-                    j.push_log(format!("{} is back", printer.name));
-                })
-                .await;
+                // Asked now, not when this round began: a person may have
+                // stopped the waiting while the report was on its way.
+                let back = change_job(&state, &id, |j| stop_waiting(j, &format!("{} is back", printer.name))).await;
+                let Ok((_, Some(opts))) = back else { continue };
                 if let Err(e) = print(&state, &id, opts).await {
                     fail(&state, &id, &e).await;
                 }
@@ -1945,7 +1985,7 @@ async fn wait_and_send_inner(state: Shared, id: String) {
         }
         if job.waiting_until.is_some_and(|until| now() >= until) {
             let err = anyhow!("{} didn't come back online in time. Check that it's on and connected, then print again.", printer.name);
-            return fail(&state, &id, &err).await;
+            return fail_waiting(&state, &id, &err).await;
         }
         state.printers.wake(&printer.id).await;
         state.printers.changed(&printer.id, POLL).await;
@@ -2553,17 +2593,20 @@ pub async fn slice_all(state: &Shared, id: &str, opts: SliceOptions, plates: Opt
         }
     };
 
-    let mut ids = Vec::new();
-    for (i, plate) in wanted.iter().enumerate() {
-        let jid = if i == 0 && !keep {
-            update_job(state, id, |j| {
-                j.plate_label = (wanted.len() > 1).then(|| label(*plate));
-                j.auto_queue = true;
-                j.auto = false;
-            })
-            .await?;
-            id.to_string()
-        } else {
+    // Every plate's job first, then slicing: they show in the queue at once.
+    let mut ids: Vec<(String, u32)> = Vec::new();
+    let made: anyhow::Result<()> = async {
+        for (i, plate) in wanted.iter().enumerate() {
+            if i == 0 && !keep {
+                update_job(state, id, |j| {
+                    j.plate_label = (wanted.len() > 1).then(|| label(*plate));
+                    j.auto_queue = true;
+                    j.auto = false;
+                })
+                .await?;
+                ids.push((id.to_string(), *plate));
+                continue;
+            }
             let mut copy = new_job(job.source, job.model_url.clone(), job.model_id.clone(), job.model_title.clone(), job.model_cover.clone(), job.file.clone());
             copy.copied_from = Some(job.id.clone());
             copy.collection_item = job.collection_item.clone();
@@ -2576,17 +2619,24 @@ pub async fn slice_all(state: &Shared, id: &str, opts: SliceOptions, plates: Opt
             // Which plate it is while it slices (next plate, the page's list).
             copy.auto_slice = Some(SliceOptions { plate: Some(*plate), ..opts.clone() });
             let to = job_dir(state, &copy.id);
-            tokio::fs::create_dir_all(&to).await?;
-            tokio::fs::copy(job_dir(state, id).join(&input), to.join(&input)).await.context("copying the model")?;
+            if let Err(e) = copy_input(&job_dir(state, id).join(&input), &to, &input).await {
+                let _ = tokio::fs::remove_dir_all(&to).await;
+                return Err(e);
+            }
             copy.push_log(if keep {
                 format!("Queued {} of “{}”", label(*plate), job.model_title)
             } else {
                 format!("Part of “Queue all plates” for {}", job.model_title)
             });
             insert_job(state, &copy).await?;
-            copy.id
-        };
-        ids.push((jid, *plate));
+            ids.push((copy.id, *plate));
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = made {
+        not_queued(state, id, &ids, &e).await;
+        return Err(e);
     }
     let shown = opts.plate.unwrap_or(wanted[0]);
     let others = match &opts.tray_ids {
@@ -2594,14 +2644,37 @@ pub async fn slice_all(state: &Shared, id: &str, opts: SliceOptions, plates: Opt
         _ => None,
     };
     let mut out = Vec::new();
-    for (jid, plate) in ids {
-        let mut o = SliceOptions { plate: Some(plate), printer_id: Some(printer.id.clone()), ..opts.clone() };
-        if plate != shown && let Some(t) = &others {
+    for (n, (jid, plate)) in ids.iter().enumerate() {
+        let mut o = SliceOptions { plate: Some(*plate), printer_id: Some(printer.id.clone()), ..opts.clone() };
+        if *plate != shown && let Some(t) = &others {
             o.tray_ids = Some(t.clone());
         }
-        out.push(slice(state, &jid, o).await?);
+        match slice(state, jid, o).await {
+            Ok(j) => out.push(j),
+            Err(e) => {
+                not_queued(state, id, &ids[n..], &e).await;
+                return Err(e);
+            }
+        }
     }
     Ok(out)
+}
+
+async fn copy_input(src: &std::path::Path, to: &std::path::Path, name: &str) -> anyhow::Result<()> {
+    tokio::fs::create_dir_all(to).await?;
+    tokio::fs::copy(src, to.join(name)).await.context("copying the model")?;
+    Ok(())
+}
+
+/// "Queue all plates" stopped: the job it was asked on goes back to normal,
+/// copies that won't be sliced say why instead of looking about to be queued.
+async fn not_queued(state: &Shared, source: &str, ids: &[(String, u32)], err: &anyhow::Error) {
+    for (id, _) in ids {
+        let _ = update_job(state, id, |j| j.auto_queue = false).await;
+        if id != source {
+            fail(state, id, err).await;
+        }
+    }
 }
 
 /// Jobs made from the same downloaded or uploaded file.
@@ -2821,6 +2894,7 @@ pub async fn reprint(state: &Shared, id: &str) -> anyhow::Result<Job> {
 
 /// Go back to plate and settings choice (re-slice with other options).
 pub async fn reslice(state: &Shared, id: &str) -> anyhow::Result<Job> {
+    let Some(_claim) = Claim::take(&STARTING, id) else { bail!("this job is already being sliced or sent") };
     let job = get_job(state, id).await.ok_or_else(|| anyhow!("job not found"))?;
     if job.state.in_use() {
         bail!("{}", busy_text(job.state));
@@ -2854,6 +2928,175 @@ pub async fn delete(state: &Shared, id: &str) -> anyhow::Result<()> {
     let _ = tokio::fs::remove_dir_all(job_dir(state, id)).await;
     let _ = tokio::fs::remove_file(state.cfg.data_dir.join("photos").join(format!("{id}.jpg"))).await;
     Ok(())
+}
+
+/// Whole flows against a data folder of their own, with sliced files (no
+/// OrcaSlicer needed) and a printer that is never there.
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    async fn app(max_jobs: usize) -> Shared {
+        crate::tls::install_default_provider();
+        let data_dir = std::env::temp_dir().join(format!("as-flow-{}", uuid::Uuid::new_v4()));
+        let cfg = crate::config::Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            data_dir: data_dir.clone(),
+            static_dir: data_dir.clone(),
+            base_path: String::new(),
+            admin_password: None,
+            orca_path: data_dir.join("no-orca"),
+            orca_profiles_dir: data_dir.join("no-profiles"),
+            cookie_secure: None,
+            slice_timeout: std::time::Duration::from_secs(5),
+            max_jobs,
+            ingress_peer: None,
+        };
+        tokio::fs::create_dir_all(cfg.jobs_dir()).await.unwrap();
+        let store = crate::store::Store::open(&data_dir.join("state.json")).await.unwrap();
+        let state = Arc::new(crate::state::AppState::new(cfg, store, crate::printer::PrinterManager::new(), reqwest::Client::new()));
+        let printer: Printer = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "Fake", "host": "127.0.0.1", "serial": "S", "access_code": "x", "printer_model": "Bambu Lab P1S",
+            "machine_profile": "Bambu Lab P1S 0.4 nozzle", "process_profile": null, "filament_profile": null, "enabled": true, "created_at": 0
+        }))
+        .unwrap();
+        state.store.update(|d| d.printers.push(printer)).await.unwrap();
+        state
+    }
+
+    fn sliced_file(plates: u32) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let mut info = String::from("<config>");
+        for i in 1..=plates {
+            z.start_file(format!("Metadata/plate_{i}.gcode"), o).unwrap();
+            z.write_all(b"G28\n").unwrap();
+            info.push_str(&format!(
+                r##"<plate><metadata key="index" value="{i}"/><metadata key="prediction" value="600"/><filament id="1" type="PLA" color="#FF0000" used_g="5" used_m="1"/></plate>"##
+            ));
+        }
+        z.start_file("Metadata/slice_info.config", o).unwrap();
+        z.write_all(format!("{info}</config>").as_bytes()).unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    async fn upload(state: &Shared, name: &str, plates: u32) -> Job {
+        let chunks = futures::stream::iter([Ok::<_, std::convert::Infallible>(bytes::Bytes::from(sliced_file(plates)))]);
+        let j = create_upload(state, name, chunks).await.unwrap();
+        assert_eq!(j.state, JobState::Ready, "{:?}", j.error);
+        j
+    }
+
+    /// The job once it has been out of `Slicing` for a moment.
+    async fn settled(state: &Shared, id: &str) -> Job {
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let j = get_job(state, id).await.unwrap();
+            if j.state != JobState::Slicing {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                return get_job(state, id).await.unwrap();
+            }
+        }
+        panic!("still slicing");
+    }
+
+    fn done(state: &Shared) {
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn an_automatic_print_starts_once() {
+        let state = app(50).await;
+        let id = upload(&state, "a.gcode.3mf", 1).await.id;
+        update_job(&state, &id, |j| j.auto = true).await.unwrap();
+        slice(&state, &id, SliceOptions::default()).await.unwrap();
+        let j = settled(&state, &id).await;
+        assert_eq!(j.state, JobState::Waiting, "sent as soon as the printer is there");
+        assert!(!j.auto);
+        // It printed; sliced again by hand it stays put.
+        update_job(&state, &id, |j| j.state = JobState::Finished).await.unwrap();
+        reslice(&state, &id).await.unwrap();
+        slice(&state, &id, SliceOptions::default()).await.unwrap();
+        assert_eq!(settled(&state, &id).await.state, JobState::Sliced);
+        // Nor after the automatic try failed.
+        update_job(&state, &id, |j| {
+            j.auto = true;
+            j.fail("no");
+        })
+        .await
+        .unwrap();
+        slice(&state, &id, SliceOptions::default()).await.unwrap();
+        assert_eq!(settled(&state, &id).await.state, JobState::Sliced);
+        // Jobs from before this kept the mark: gone at the next start.
+        update_job(&state, &id, |j| j.auto = true).await.unwrap();
+        recover(&state).await.unwrap();
+        assert!(!get_job(&state, &id).await.unwrap().auto);
+        done(&state);
+    }
+
+    #[tokio::test]
+    async fn queue_all_plates_with_a_full_history() {
+        for keep in [false, true] {
+            let state = app(3).await;
+            let id = upload(&state, "many.gcode.3mf", 5).await.id;
+            for n in 0..2 {
+                upload(&state, &format!("later{n}.gcode.3mf"), 1).await;
+            }
+            let made = slice_all(&state, &id, SliceOptions::default(), None, keep).await.unwrap();
+            assert_eq!(made.len(), 5);
+            let source = get_job(&state, &id).await.expect("the job it was asked on is still there");
+            assert!(job_dir(&state, &id).join(source.input_file.unwrap()).exists());
+            for j in made {
+                assert_eq!(settled(&state, &j.id).await.state, JobState::Queued);
+            }
+            done(&state);
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_all_plates_that_fails_leaves_nothing_half_queued() {
+        let state = app(50).await;
+        let id = upload(&state, "many.gcode.3mf", 3).await.id;
+        let input = get_job(&state, &id).await.unwrap().input_file.unwrap();
+        std::fs::remove_file(job_dir(&state, &id).join(input)).unwrap();
+        assert!(slice_all(&state, &id, SliceOptions::default(), None, false).await.is_err());
+        assert!(!state.store.read(|d| d.jobs.iter().any(|j| j.auto_queue)).await);
+        assert_eq!(get_job(&state, &id).await.unwrap().state, JobState::Ready);
+        done(&state);
+    }
+
+    #[tokio::test]
+    async fn one_slice_or_print_at_a_time() {
+        let state = app(50).await;
+        let id = upload(&state, "a.gcode.3mf", 1).await.id;
+        let (a, b) = tokio::join!(slice(&state, &id, SliceOptions::default()), slice(&state, &id, SliceOptions::default()));
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|x| **x).count(), 1);
+        settled(&state, &id).await;
+        // Printing on a printer that dropped off the network: still printing.
+        update_job(&state, &id, |j| j.state = JobState::Started).await.unwrap();
+        assert!(print(&state, &id, PrintOptions::default()).await.is_err());
+        assert_eq!(get_job(&state, &id).await.unwrap().state, JobState::Started);
+        done(&state);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_wait_stops_it() {
+        let state = app(50).await;
+        let id = upload(&state, "a.gcode.3mf", 1).await.id;
+        slice(&state, &id, SliceOptions::default()).await.unwrap();
+        settled(&state, &id).await;
+        assert_eq!(print(&state, &id, PrintOptions::default()).await.unwrap().state, JobState::Waiting);
+        assert_eq!(cancel_wait(&state, &id).await.unwrap().state, JobState::Sliced);
+        assert!(cancel_wait(&state, &id).await.is_err());
+        // What the waiting loop does when the printer is back, and when it gives up.
+        let (j, go) = change_job(&state, &id, |j| stop_waiting(j, "back")).await.unwrap();
+        assert!(go.is_none() && j.state == JobState::Sliced);
+        fail_waiting(&state, &id, &anyhow!("too late")).await;
+        assert_eq!(get_job(&state, &id).await.unwrap().state, JobState::Sliced);
+        done(&state);
+    }
 }
 
 #[cfg(test)]

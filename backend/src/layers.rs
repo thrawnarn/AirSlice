@@ -150,8 +150,10 @@ pub fn adaptive(faces: &[Face], height: f64, lim: Limits, quality: f32) -> Vec<f
     while z + EPSILON < height {
         // The faces crossing the layer's bottom.
         let mut h = lim.max.min(tree.get(bin(z))).max(lim.min);
-        // Faces starting within the layer.
-        while next < faces.len() && faces[next].0 < z {
+        // Faces starting within the layer. Also those just below its bottom:
+        // the tree knows a face from the bin after the one it starts in, so
+        // one starting in z's own bin (0.001 mm, rounding is enough) is in neither.
+        while next < faces.len() && faces[next].0 < z - BIN {
             next += 1;
         }
         if h > lim.min {
@@ -291,6 +293,21 @@ mod tests {
         let hs: Vec<f64> = p.chunks(2).map(|c| c[1]).collect();
         for w in hs.windows(2).take(hs.len() - 2) {
             assert!((w[1] - w[0]).abs() <= CHANGE_STEP + 1e-9, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_slope_starting_at_a_layer_is_seen() {
+        // Walls, then a nearly flat slope from `s` up: whatever `s` is, the
+        // first layer that reaches it is already getting thinner.
+        for i in 0..3000 {
+            let s = 5.0 + i as f32 * 0.001;
+            let mut faces = tower(s);
+            faces.extend(Face::of([0.0, 0.0, s], [40.0, 0.0, s], [0.0, 40.0, s + 2.0]));
+            let p = adaptive(&faces, s as f64 + 2.0, LIM, 0.5);
+            let layers: Vec<(f64, f64)> = p.chunks(2).map(|c| (c[0], c[1])).collect();
+            let at = layers.iter().position(|(z, _)| *z >= s as f64 - BIN).unwrap();
+            assert!(layers[at].1 <= layers[at - 1].1 - CHANGE_STEP + 1e-6 || layers[at].1 <= LIM.min + 1e-6, "{s}: {:?}", &layers[at - 1..=at]);
         }
     }
 

@@ -116,7 +116,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/ha/cameras", get(printers::ha_cameras))
         .route("/ha/switches", get(printers::ha_switches))
         .route("/printers/{id}/power", post(printers::power))
-        .route("/jobs/{id}/photo.jpg", get(jobs::photo).put(jobs::set_photo))
+        .route("/jobs/{id}/photo.jpg", get(jobs::photo).put(jobs::set_photo).layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)))
         .route("/prints", get(jobs::prints))
         .route("/prints/import", post(jobs::import_print))
         .route("/jobs/{id}/layers", get(jobs::layers))
@@ -127,8 +127,30 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/jobs/{id}/preview", get(jobs::preview))
         .route("/jobs/{id}/tray-suggestion", get(jobs::tray_suggestion))
         .route("/print", post(jobs::quick_print))
-        .route("/mcp", post(crate::mcp::post).get(crate::mcp::other).delete(crate::mcp::other))
+        .route(
+            "/mcp",
+            post(crate::mcp::post).get(crate::mcp::other).delete(crate::mcp::other).layer(axum::extract::DefaultBodyLimit::max(crate::mcp::MAX_BODY)),
+        )
+        .layer(axum::middleware::from_fn(finish_changes))
         .layer(from_fn_with_state(state, crate::auth::require_auth));
 
     public.merge(protected)
+}
+
+/// A phone that locks or a proxy that times out drops the request, and with it
+/// whatever its handler was doing: a job stayed "Downloading" until a restart,
+/// half a copied file on the disk. Requests that change something run to the end.
+async fn finish_changes(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use tracing::Instrument;
+    if req.method().is_safe() {
+        return next.run(req).await;
+    }
+    match tokio::spawn(next.run(req).in_current_span()).await {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::error!("a request stopped unexpectedly: {e}");
+            crate::error::AppError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "something went wrong, see the log").into_response()
+        }
+    }
 }

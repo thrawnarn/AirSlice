@@ -691,7 +691,6 @@ impl Slicer {
         }
 
         // Variable layer height goes into the project the slice reads.
-        let mut layered = false;
         match (req.variable_layers, variable) {
             (Some("off"), _) if is_3mf(&input) && crate::threemf::has_layer_profile(&input) => {
                 let dest = req.work_dir.join("input-layers.3mf");
@@ -706,6 +705,13 @@ impl Slicer {
             // AirSlice's tree supports are OrcaSlicer's default style, organic.
             (_, Some(_)) if req.overrides.iter().any(|(k, v)| k == "support_type" && v.starts_with("tree")) => {
                 notes.push("sliced with even layers: OrcaSlicer doesn't do variable layer height with tree supports".into());
+                // The project's own is refused just the same.
+                if inputs.is_empty() && crate::threemf::has_layer_profile(&input) {
+                    let dest = req.work_dir.join("input-layers.3mf");
+                    let (src, d) = (input.clone(), dest.clone());
+                    tokio::task::spawn_blocking(move || crate::threemf::set_layer_profile(&src, &d, None)).await??;
+                    input = dest;
+                }
             }
             (_, Some(quality)) => {
                 let machine_path = req.machine.map(|_| req.work_dir.join("profiles").join("machine.json"));
@@ -738,7 +744,6 @@ impl Slicer {
                 match made {
                     Ok(Some(note)) => {
                         input = dest;
-                        layered = true;
                         notes.push(note);
                     }
                     Ok(None) => notes.push("sliced without variable layer height: the model is too detailed to work it out".into()),
@@ -750,6 +755,8 @@ impl Slicer {
             }
             _ => {}
         }
+        // AirSlice's or the project's own.
+        let layered = inputs.is_empty() && is_3mf(&input) && crate::threemf::has_layer_profile(&input);
 
         let mut args: Vec<String> = vec!["--slice".into(), plate.to_string()];
         args.extend(["--export-3mf".into(), "sliced.3mf".into()]);
@@ -819,17 +826,12 @@ impl Slicer {
 
         // OrcaSlicer refuses variable layers with organic tree supports, and
         // with a prime tower unless every object has the same layers.
-        if layered && run.error.as_deref().is_some_and(|e| e.to_lowercase().contains(VARIABLE_REFUSED)) {
+        if let Some(why) = run.error.is_some().then(|| refused_layers(&run.text)).flatten().filter(|_| layered) {
             let src = PathBuf::from(args.last().cloned().unwrap_or_default());
             let dest = req.work_dir.join("input-even-layers.3mf");
             let d = dest.clone();
             tokio::task::spawn_blocking(move || crate::threemf::set_layer_profile(&src, &d, None)).await??;
             *args.last_mut().unwrap() = dest.to_string_lossy().into_owned();
-            let why = if run.error.as_deref().is_some_and(|e| e.contains("Organic")) {
-                "OrcaSlicer doesn't do it with organic tree supports"
-            } else {
-                "the prime tower needs the same layers for every object"
-            };
             reset_dir(&out_dir).await?;
             tracing::info!("retrying without variable layer height");
             run = self.run(&args, req.work_dir, &out_dir, req.progress).await?;
@@ -1228,6 +1230,18 @@ fn latest_progress(text: &str) -> Option<SliceProgress> {
     })
 }
 
+/// Why OrcaSlicer refused a variable layer height profile, if it did. Only its
+/// output says so: the error in result.json is the general "some incorrect
+/// slicing parameters in the 3mf" (return code -51).
+fn refused_layers(text: &str) -> Option<&'static str> {
+    let line = text.lines().map(str::to_lowercase).find(|l| l.contains(VARIABLE_REFUSED) && (l.contains("not supported") || l.contains("only supported")))?;
+    Some(if line.contains("organic") {
+        "OrcaSlicer doesn't do variable layer height with organic tree supports"
+    } else {
+        "the prime tower needs the same layers for every object"
+    })
+}
+
 /// "Plate 1: Cool Plate does not support filament 2" → plain words.
 fn refused_filament(text: &str) -> Option<String> {
     let line = text.lines().find(|l| l.contains(" does not support filament "))?;
@@ -1398,6 +1412,16 @@ mod tests {
             {\"message\":\"Generating G-code\",\"plate_count\":1,\"plate_index\":1,\"plate_percent\":80,\"total_percent\":75}\n{\"message\":\"Expor";
         assert_eq!(latest_progress(text), Some(SliceProgress { percent: 75, message: "Generating G-code".into() }));
         assert_eq!(latest_progress(""), None);
+    }
+
+    #[test]
+    fn spots_refused_variable_layers() {
+        // OrcaSlicer 2.4.2's output (2026-12-21); result.json only has a general message.
+        let organic = "Variable layer height is not supported with Organic supports.\nrun found error, return -51, exit...";
+        assert!(refused_layers(organic).is_some_and(|w| w.contains("organic")));
+        let tower = "The prime tower is only supported if all objects have the same variable layer height.\nrun found error, return -51, exit...";
+        assert!(refused_layers(tower).is_some_and(|w| w.contains("prime tower")));
+        assert_eq!(refused_layers("Invalid parameter value(s) included in the 3mf file."), None);
     }
 
     #[test]

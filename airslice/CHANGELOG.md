@@ -4,9 +4,22 @@
 
 - AirSlice collections: private collections that live only in AirSlice, shown under Explore like your MakerWorld collections. Paste a link (MakerWorld, Printables, Thingiverse or straight to a model file) or upload 3MF/STL/OBJ/STEP files; uploaded files are kept on the server, with a picture drawn for STL and OBJ. "Save to collection" on model pages and jobs, and right on the start page as soon as a link is pasted, and collections show up when adding a model to the plate.
 - Copy a MakerWorld collection: paste its link (makerworld.com/…/collections/…) into an AirSlice collection, or on the start page, and every model in it is saved as a link. "New collection" takes the MakerWorld collection's name. MakerWorld collections in Explore have "Copy to an AirSlice collection". Public collections work without a linked Bambu account.
-- Collections show what's been printed: "✓ Printed" (or "✓ Printed 3×") on each model printed to the end, "Printing now" while it prints, and a filter for All / Not printed / Printed. The list shows how many models of each collection are printed. Prints from before a model was saved count too.
+- Collections show what's been printed: "✓ Printed" (or "✓ Printed 3×") on each model printed to the end, "Printing now" while it prints, and a filter for All / Not printed / Printed. The list shows how many models of each collection are printed. Prints from before a model was saved count too, and so do models added to another model's plate.
 - Variable layer height under Quick settings: Fine detail, Balanced or Faster. AirSlice works out thin layers where the surface slopes gently and thick ones on steep walls (as OrcaSlicer's "Adaptive" button does), within the nozzle's limits; the layer height setting is the middle value. "Off" drops a project's own variable layers. It isn't used with tree supports (OrcaSlicer refuses it with organic supports); the job log says when it was left out. A sphere sliced Balanced: 120 layers instead of 150, 10 min instead of 13.
 - Disk space for kept files: a file that would leave less than 1 GB free is refused, and the app warns (and asks before uploading) when the disk is nearly full or the collections pass a limit you set under Settings → Storage (2 GB by default).
+- Fixed: a job started with print_link/print_file (or `POST api/print`) printed again by itself when it was sliced again later, with the last print perhaps still on the plate. Only the slice it was asked with starts by itself now.
+- Fixed: "Queue all plates" with a full history could remove the very job it was started from, with its files. When it can't go through, nothing is left half queued.
+- Fixed: "Stop waiting" just as an offline printer came back didn't stop the print.
+- Fixed: starting a print again while its printer was off the network for a moment lost track of the print that was running.
+- Fixed: two slices, or a slice and a print, of the same job at the same moment got in each other's way.
+- Fixed: a request cut off halfway (a locked phone, a proxy that gave up) could leave a job "Downloading" until a restart, or half a file on the disk.
+- Fixed: files sent by an AI assistant over MCP failed over about 1.5 MB. Up to about 70 MB works now; a link is still better for big files.
+- Fixed: a project with its own variable layer heights couldn't be sliced with organic tree supports. It's sliced with even layers now, and the job log says so.
+- Fixed: variable layers could miss a gently sloping surface at some heights.
+- Fixed: public MakerWorld collections can be opened from the start page and copied without a Bambu account, or when its login has expired. The same model is no longer saved twice when its link looks different.
+- Changing the password signs out every other browser.
+- Less work per log line with a long print history, and old 3D previews are cleaned up.
+- Security updates of the libraries AirSlice is built with.
 
 ## 0.4.14
 

@@ -31,10 +31,14 @@ export function timeAgo(ts: number | null | undefined): string {
   return new Date(ts * 1000).toLocaleDateString(locale);
 }
 
+/** File sizes and disk space, counted in 1024s like the server's limits. */
 export function fmtSize(bytes: number | null | undefined): string {
-  if (!bytes) return "";
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / 1048576).toFixed(1)} MB`;
+  if (bytes == null) return "";
+  const n = (v: number, digits: number) => v.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const mb = bytes / 1048576;
+  if (mb >= 1023.5) return `${n(mb / 1024, 1)} GB`;
+  if (mb >= 1) return `${n(mb, mb < 9.95 ? 1 : 0)} MB`;
+  return bytes ? `${n(Math.max(1, bytes / 1024), 0)} KB` : "0 MB";
 }
 
 const STATE_TEXT: Record<string, string> = {

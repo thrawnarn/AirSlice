@@ -152,6 +152,28 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Change one job and write only that one. A job logs and reports many
+    /// times while it runs, and `update` compares every job in the history.
+    /// `None` when there is no such job.
+    pub async fn update_job<R>(&self, id: &str, f: impl FnOnce(&mut Job) -> R) -> anyhow::Result<Option<(Job, R)>> {
+        let mut written = self.written.lock().await;
+        let (job, result) = {
+            let mut guard = self.data.write().await;
+            let Some(job) = guard.jobs.iter_mut().find(|j| j.id == id) else { return Ok(None) };
+            let result = f(job);
+            (job.clone(), result)
+        };
+        let json = serde_json::to_string(&job)?;
+        if written.jobs.get(id) != Some(&json) {
+            let (db, row) = (self.db.clone(), (job.id.clone(), job.created_at, json.clone()));
+            tokio::task::spawn_blocking(move || write_jobs(&db, &[row], &[])).await??;
+            written.jobs.insert(job.id.clone(), json);
+        }
+        Ok(Some((job, result)))
+    }
+}
+
 /// Open (or create) the database and read the jobs, newest first.
 fn open_db(path: &Path) -> anyhow::Result<(rusqlite::Connection, Vec<(String, String)>)> {
     let db = rusqlite::Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
@@ -239,6 +261,25 @@ mod tests {
             "inspection": null, "slice": null, "print": null
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_job_is_written_on_its_own() {
+        let dir = std::env::temp_dir().join(format!("as-store-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("state.json");
+        let store = Store::open(&path).await.unwrap();
+        store.update(|d| d.jobs = vec![job("b", 20), job("a", 10)]).await.unwrap();
+        let (j, was) = store.update_job("a", |j| std::mem::replace(&mut j.model_title, "new".into())).await.unwrap().unwrap();
+        assert_eq!((j.model_title.as_str(), was.as_str()), ("new", "a"));
+        assert!(store.update_job("gone", |_| ()).await.unwrap().is_none());
+        // A full update after it still knows what is on disk.
+        store.update(|d| d.jobs[0].model_title = "b2".into()).await.unwrap();
+        drop(store);
+        let store = Store::open(&path).await.unwrap();
+        let titles = store.read(|d| d.jobs.iter().map(|j| j.model_title.clone()).collect::<Vec<_>>()).await;
+        assert_eq!(titles, ["b2", "new"]);
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 
     #[tokio::test]

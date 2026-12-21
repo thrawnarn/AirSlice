@@ -147,6 +147,7 @@ pub struct ChangePassword {
 pub async fn change_password(
     State(state): State<Shared>,
     Extension(who): Extension<Principal>,
+    headers: HeaderMap,
     Json(body): Json<ChangePassword>,
 ) -> ApiResult<Json<Value>> {
     if !who.is_interactive() {
@@ -165,7 +166,15 @@ pub async fn change_password(
         return Err(AppError::bad_request("use at least 8 characters"));
     }
     let hash = auth::hash_password(&body.new)?;
-    state.store.update(|d| d.admin_password_hash = Some(hash)).await?;
+    // Whoever knew the old password is signed out; this browser stays.
+    let mine = auth::cookie_value(&headers, auth::COOKIE).map(|t| auth::sha256_hex(&t));
+    state
+        .store
+        .update(|d| {
+            d.admin_password_hash = Some(hash);
+            d.sessions.retain(|s| mine.as_ref() == Some(&s.hash));
+        })
+        .await?;
     Ok(Json(json!({"ok": true})))
 }
 

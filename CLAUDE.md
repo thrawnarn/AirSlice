@@ -48,7 +48,7 @@ over a VPN or a reverse proxy.
 ## Commands
 
 ```bash
-cd backend && cargo test            # 161 unit tests
+cd backend && cargo test            # unit tests + `jobs::flow_tests` (whole flows, no OrcaSlicer or printer needed)
 cd backend && cargo clippy --all-targets   # keep at zero warnings
 pytest tests/ha                     # integration, needs pytest-homeassistant-custom-component
 cd frontend && npx tsc -b && npm run build
@@ -185,12 +185,15 @@ screenshots).
   favorites/{id}` (name, designCnt) and `favorites/{id}/designs` answer without a token for public collections (checked
   2026-12-21). `POST collections/{id}/links` with such a link imports every model as a link (`import_makerworld`, 50 per
   page, skips models already there by MakerWorld id, keeps MakerWorld's order); `POST collections/import {url}` makes a new
-  collection with its name. The start page opens a pasted collection link as `#/explore/c/<id>`, which has "Copy to an
-  AirSlice collection".
+  collection with its name. The start page opens a pasted collection link as `#/explore/c/<id>.com` or `.cn` (which site;
+  `?china=` in the API, a bare id = the account's region), which has "Copy to an AirSlice collection". Tokens only go to their own
+  region (`BambuAccount::token_for`), and `makerworld::get_public` tries again without one when it's refused.
+  The same model twice is spotted by `collections::same_link` (site + model id, not the URL).
   Printed marks (`collections::printed`, `ItemView::printed`, `Summary::printed`): finished prints (`print.outcome` Finished)
   and a Started job per item. Model pages match by source + `model_id` (any profile), file links by `model_url`, kept files by
   `Job::collection_item` (`<collection>/<item>`, set by `start_job`, carried by reprint/plate copies) or, for an Upload job
-  without that mark, the same file name. The collection page filters All / Not printed / Printed.
+  without that mark, the same file name. Models added to another job's plate count when `SliceOutcome::files` has them
+  (`PlateExtra::collection_item` for kept files). The collection page filters All / Not printed / Printed.
 - Bambu Studio projects carry values OrcaSlicer's CLI range check refuses (BS 2.8:
   `raft_first_layer_expansion` -1, `wall/sparse_infill/solid_infill_filament` 0,
   `tree_support_wall_count` -1). Orca prints `key: value not in range [..]` and exits
@@ -353,7 +356,8 @@ screenshots).
   0x0300400C → cancelled, other FAILED → failed, another task running → unknown.
   Only the outcome is stored; live progress is read from the printer per request.
 - Print history (`prints.rs`): a job with a `print.outcome` is a print record, which
-  `max_jobs` never drops (`jobs::is_print_record`). `GET api/prints` = those, by end time.
+  `max_jobs` never drops (`jobs::is_print_record`). `drop_oldest` also keeps the job a new one was copied from and
+  `auto_queue` copies not sliced yet (slice-all makes them all first). `GET api/prints` = those, by end time.
   `notice_external` (every 5 s, in `watch_prints`) makes a `Source::External` job when a
   connected printer runs a named task (RUNNING/PREPARE/PAUSE, not `print_type` system) and
   no Started job is on it; it waits while any job is Uploading/Starting, since our own
@@ -474,7 +478,9 @@ screenshots).
   `fixtures/gears.3mf` and the "painted" test file don't slice in real Orca; use a real
   MakerWorld project.
 - Variable layer height (`SliceTweaks::variable_layers` detail/balanced/fast/off, `layers.rs`): OrcaSlicer's CLI can't make a
-  profile but slices with one in `Metadata/layer_heights_profile.txt` (`threemf::set_layer_profile`). Format: one line per object,
+  profile but slices with one in `Metadata/layer_heights_profile.txt` (`threemf::set_layer_profile`). Refused with tree
+  supports, a project's own profile too: that is dropped, or dropped at the retry (`refused_layers`: the
+  reason is only in OrcaSlicer's output, result.json just says "incorrect slicing parameters"). Format: one line per object,
   `object_id=<n>|z;h;z;h…`, n = 1-based model object index = the order build items first name objects (not the 3MF id); z from
   the object's bottom after its first instance's turn/scale; **the last z must be the object's height within 0.001 mm or Orca
   silently drops it** (found 2026-12-21). `layers::adaptive` ports Orca 2.4.2's `layer_height_profile_adaptive` (Vojtěch's
@@ -592,9 +598,15 @@ screenshots).
   for the finished printer's group ("X is free — N prints waiting").
 - Release: bump version in `airslice/config.yaml` (it is also the image tag),
   `backend/Cargo.toml`, `frontend/package.json`; add to `airslice/CHANGELOG.md`.
-- GitHub: https://github.com/thrawnarn/AirSlice (private). Image: `ghcr.io/thrawnarn/airslice`
+- GitHub: https://github.com/thrawnarn/AirSlice (public). Image: `ghcr.io/thrawnarn/airslice`
   (lowercase), referenced as `image:` in `airslice/config.yaml`; the GHCR package must be public for
   Home Assistant to pull it.
+- Job steps don't overlap: `slice`, `print` and `reslice` take the `STARTING` claim until the job's state says it's busy.
+  Anything that acts on "still waiting/still slicing" checks the state inside the update (`change_job`), not on a job read
+  earlier. `Job::auto` (print once sliced) is used up by the slice it was set for and cleared by `Job::fail` and `recover`:
+  a slice by hand must never print, as the last print may still be on the plate.
+- `api::finish_changes`: every request but GET/HEAD runs in its own task, so a dropped connection doesn't stop it halfway.
+- `Store::update_job` writes one job; `Store::update` compares all of them. Use `jobs::update_job` for job changes.
 - MCP server (`mcp.rs`, `POST api/mcp`): stateless Streamable HTTP, JSON answers only (GET/DELETE 405),
   protocol versions 2025-06-18/2025-03-26/2024-11-05. Each tool is planned into a REST call (`plan`) and run through
   `api::router` with the caller's own key headers (`tower::oneshot`), so auth and validation are the handlers' own. API
@@ -605,5 +617,5 @@ screenshots).
   several shades per name, CIELAB ΔE ≤ 35 or the tray's own nearest name; a material word filters), refuses a busy
   printer, checks colour count against the file and, for pre-sliced files, the slot's material (`mapping::base_type`).
   Uploads/earlier jobs get `auto` + `auto_print` and then `jobs::slice`, so they start once sliced; links go through
-  `jobs::create` like quick-print. A link's file isn't known up front, so those checks only happen at slicing there.
+  `jobs::create` like quick-print. Requests up to `MAX_BODY` (96 MB, about a 70 MB file). A link's file isn't known up front, so those checks only happen at slicing there.
 - Commit messages end with a `Co-Authored-By` line for Claude.

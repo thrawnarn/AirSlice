@@ -225,7 +225,7 @@ fn tools() -> Value {
         }),
         json!({
             "name": "upload_file", "title": "Upload a file",
-            "description": "Make a job from a file, without printing: the file itself (file_name + file_base64, e.g. a model you just designed) or url, a link straight to the file on any host (a NAS, a file share, Dropbox, Google Drive; better for anything big). The file is downloaded before this returns. Returns the job (state \"ready\" with its plates, or \"failed\" when the file can't be read). Then slice_job to check time, weight and cost, and print_job or queue_job once the person says so. For a model page on MakerWorld, Printables or Thingiverse use create_job instead.",
+            "description": "Make a job from a file, without printing: the file itself (file_name + file_base64, e.g. a model you just designed) or url, a link straight to the file on any host (a NAS, a file share, Dropbox, Google Drive; the way for anything over 70 MB). The file is downloaded before this returns. Returns the job (state \"ready\" with its plates, or \"failed\" when the file can't be read). Then slice_job to check time, weight and cost, and print_job or queue_job once the person says so. For a model page on MakerWorld, Printables or Thingiverse use create_job instead.",
             "inputSchema": {"type": "object", "properties": {
                 "url": id("Link straight to a .3mf, .stl, .obj, .step or .gcode.3mf file"),
                 "file_name": id("With file_base64: the file name, ending in .3mf, .stl, .obj, .step or .gcode.3mf"),
@@ -235,7 +235,7 @@ fn tools() -> Value {
         }),
         json!({
             "name": "print_file", "title": "Print a file in chosen colours",
-            "description": "Start a print right away from a file, in the colours you name: slices with the chosen trays' filament and colour and starts as soon as it's sliced. The file is a model link (a MakerWorld, Printables or Thingiverse page, or a link straight to the file on any host), an earlier job (job_id, e.g. from list_jobs or list_prints), or the file itself (file_name + file_base64; a link is better for anything big). colors has one entry per filament of the file, in the file's order (a plain STL/OBJ/STEP has one): a colour name (\"red\", \"white PETG\"), a #RRGGBB code or a tray id from get_available_colors. Filaments left out keep the suggested tray. A colour that nothing loaded matches is refused instead of guessed. Returns the job and the trays chosen; poll get_job. Only with the person's word that the plate is clear.",
+            "description": "Start a print right away from a file, in the colours you name: slices with the chosen trays' filament and colour and starts as soon as it's sliced. The file is a model link (a MakerWorld, Printables or Thingiverse page, or a link straight to the file on any host), an earlier job (job_id, e.g. from list_jobs or list_prints), or the file itself (file_name + file_base64; a link for anything over 70 MB). colors has one entry per filament of the file, in the file's order (a plain STL/OBJ/STEP has one): a colour name (\"red\", \"white PETG\"), a #RRGGBB code or a tray id from get_available_colors. Filaments left out keep the suggested tray. A colour that nothing loaded matches is refused instead of guessed. Returns the job and the trays chosen; poll get_job. Only with the person's word that the plate is clear.",
             "inputSchema": {"type": "object", "properties": {
                 "plate_is_clear": plate_clear,
                 "colors": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "One per filament, in order: colour name, #RRGGBB or tray id"},
@@ -774,6 +774,10 @@ fn origin_ok(headers: &HeaderMap) -> bool {
     });
     matches!((origin_host, host), (Some(o), Some(h)) if o.eq_ignore_ascii_case(&h))
 }
+
+/// Largest request: a file sent as base64 takes a third more than the file,
+/// and is held in memory whole, so big files are better sent as a link.
+pub const MAX_BODY: usize = 96 * 1024 * 1024;
 
 pub async fn post(
     State(state): State<Shared>,

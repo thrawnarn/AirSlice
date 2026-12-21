@@ -48,18 +48,36 @@ pub struct PageQuery {
     offset: u32,
     #[serde(default)]
     limit: Option<u32>,
+    /// The site the link was for; the account's own when omitted.
+    #[serde(default)]
+    china: Option<bool>,
 }
 
-/// A page of models in one collection.
+/// A page of models in one collection. Public ones need no linked account.
 pub async fn collection(
     State(state): State<Shared>,
     Path(id): Path<String>,
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<crate::sources::makerworld::CollectionPage>> {
-    let (china, token) = bambu(&state).await?;
-    let page = crate::sources::makerworld::collection_models(&state.http, china, &token, &id, q.offset, q.limit.unwrap_or(24))
-        .await
-        .map_err(|e| AppError::bad_gateway(format!("{e:#}")))?;
+    use crate::sources::makerworld::{collection_info, collection_models};
+    let acct = state.store.read(|d| d.bambu.clone()).await;
+    let china = q.china.unwrap_or(acct.region == "china");
+    let token = acct.token_for(china);
+    if id == "downloads" && token.is_none() {
+        bambu(&state).await?;
+    }
+    let (page, info) = tokio::join!(collection_models(&state.http, china, token.as_deref(), &id, q.offset, q.limit.unwrap_or(24)), async {
+        if q.offset > 0 || id == "downloads" {
+            return None;
+        }
+        collection_info(&state.http, china, token.as_deref(), &id).await.ok().map(|(title, _)| title)
+    });
+    let mut page = page.map_err(|e| {
+        let e = format!("{e:#}");
+        // Private, most likely: say what would help.
+        AppError::bad_gateway(if token.is_none() { format!("{e} If the collection is private, link your Bambu account under Settings → Model sites.") } else { e })
+    })?;
+    page.title = info;
     Ok(Json(page))
 }
 
@@ -1033,13 +1051,12 @@ pub async fn preview(
 
     let source = if use_sliced { "sliced" } else { "input" };
     let printer_key = printer.as_ref().map(|p| p.id.as_str()).unwrap_or("none");
-    // Bump the version when the format or the simplifying changes (older caches are stale then).
     // A new slice replaces the file under the same name, so the name of its cache says which one it is.
     let stamp = match tokio::fs::metadata(&path).await.ok().and_then(|m| Some((m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs(), m.len()))) {
         Some((at, len)) if use_sliced => format!("-{at}-{len}"),
         _ => String::new(),
     };
-    let cache = dir.join(format!("preview-v5-{source}-{plate}-{printer_key}{stamp}.json"));
+    let cache = dir.join(format!("{PREVIEW_VERSION}{source}-{plate}-{printer_key}{stamp}.json"));
     let bytes = match tokio::fs::read(&cache).await {
         Ok(b) => b,
         Err(_) => {
@@ -1057,13 +1074,10 @@ pub async fn preview(
                 AppError::new(axum::http::StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}"))
             })?;
             let b = serde_json::to_vec(&built).map_err(|e| AppError::from(anyhow::anyhow!(e)))?;
-            if use_sliced {
-                // Previews of earlier slices are of no more use.
-                if let Ok(mut list) = tokio::fs::read_dir(&dir).await {
-                    while let Ok(Some(f)) = list.next_entry().await {
-                        if f.file_name().to_string_lossy().starts_with("preview-v4-sliced-") {
-                            let _ = tokio::fs::remove_file(f.path()).await;
-                        }
+            if let Ok(mut list) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(f)) = list.next_entry().await {
+                    if stale_preview(&f.file_name().to_string_lossy(), &stamp) {
+                        let _ = tokio::fs::remove_file(f.path()).await;
                     }
                 }
             }
@@ -1072,6 +1086,22 @@ pub async fn preview(
         }
     };
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], bytes).into_response())
+}
+
+/// Start of a cached preview's name. Bump the version when the format or the
+/// simplifying changes.
+const PREVIEW_VERSION: &str = "preview-v5-";
+
+/// A cached preview of no more use: from another version, or of an earlier
+/// slice than the one with `stamp` (empty when it's the input that is shown).
+fn stale_preview(name: &str, stamp: &str) -> bool {
+    if !name.starts_with("preview-v") || !name.ends_with(".json") {
+        return false;
+    }
+    match name.strip_prefix(PREVIEW_VERSION) {
+        None => true,
+        Some(rest) => rest.starts_with("sliced-") && !stamp.is_empty() && !rest.ends_with(&format!("{stamp}.json")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1099,6 +1129,18 @@ pub async fn slice_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_previews() {
+        let s = "-1700-99";
+        assert!(stale_preview("preview-v4-sliced-1-p-1-2.json", s));
+        assert!(stale_preview("preview-v4-input-1-p.json", ""));
+        assert!(stale_preview("preview-v5-sliced-1-p-1600-98.json", s));
+        assert!(!stale_preview("preview-v5-sliced-2-q-1700-99.json", s), "another plate or printer of this slice");
+        assert!(!stale_preview("preview-v5-sliced-1-p-1600-98.json", ""), "looking at the input says nothing about slices");
+        assert!(!stale_preview("preview-v5-input-1-p.json", s));
+        assert!(!stale_preview("input.3mf", s));
+    }
 
     #[test]
     fn only_makerworld_pictures_and_real_ones() {

@@ -204,6 +204,9 @@ async fn push_item(state: &Shared, id: &str, item: CollectionItem) -> anyhow::Re
         .store
         .update(move |d| {
             let c = d.collections.iter_mut().find(|c| c.id == key).ok_or_else(|| anyhow!("collection not found"))?;
+            if !added.url.is_empty() && c.items.iter().any(|i| same_link(i, &added)) {
+                bail!("That link is already in this collection.");
+            }
             c.items.insert(0, added);
             c.updated_at = now();
             Ok::<_, anyhow::Error>(())
@@ -262,11 +265,6 @@ pub async fn add_link(state: &Shared, id: &str, url: &str) -> anyhow::Result<Col
         }
         Err(e) => return Err(e),
     };
-    let key = id.to_string();
-    let same = item.url.clone();
-    if state.store.read(|d| d.collections.iter().any(|c| c.id == key && c.items.iter().any(|i| i.url == same))).await {
-        bail!("That link is already in this collection.");
-    }
     push_item(state, id, item).await
 }
 
@@ -282,10 +280,16 @@ pub struct Imported {
     pub left_out: usize,
 }
 
-/// The MakerWorld model id in a model link, to spot the same model saved twice.
-fn makerworld_model(url: &str) -> Option<String> {
-    let re = regex::Regex::new(r"makerworld\.com(?:\.cn)?/(?:[a-z]{2}(?:-[a-z]{2})?/)?models/(\d+)").ok()?;
-    Some(re.captures(url)?[1].to_string())
+/// The model a page link leads to: site and model id, however the link is
+/// written (`/en/models/1-name`, `/models/1#profileId-2`). `None` for file links.
+fn model_key(url: &str) -> Option<(Source, bool, String)> {
+    let l = sources::parse_link(url).ok()?;
+    (!l.model_id.is_empty()).then_some((l.source, l.china, l.model_id))
+}
+
+/// Two items for the same model page, or the same file link.
+fn same_link(a: &CollectionItem, b: &CollectionItem) -> bool {
+    a.url == b.url || (a.source == b.source && model_key(&a.url).is_some_and(|k| Some(k) == model_key(&b.url)))
 }
 
 /// Save every model of a MakerWorld collection (a link to it) as a model link.
@@ -293,17 +297,17 @@ fn makerworld_model(url: &str) -> Option<String> {
 pub async fn import_makerworld(state: &Shared, id: &str, url: &str) -> anyhow::Result<Imported> {
     let (mw, china) = sources::makerworld::collection_link(url).ok_or_else(|| anyhow!("that's not a link to a MakerWorld collection"))?;
     let c = get(state, id).await?;
-    let token = state.store.read(|d| d.bambu.token.clone()).await.unwrap_or_default();
-    let (title, _) = sources::makerworld::collection_info(&state.http, china, Some(token.as_str()).filter(|t| !t.is_empty()), &mw).await?;
-    let mut have: std::collections::HashSet<String> = c.items.iter().filter_map(|i| makerworld_model(&i.url)).collect();
+    let token = state.store.read(|d| d.bambu.token_for(china)).await;
+    let (title, _) = sources::makerworld::collection_info(&state.http, china, token.as_deref(), &mw).await?;
+    let mut have: std::collections::HashSet<_> = c.items.iter().filter_map(|i| model_key(&i.url)).collect();
     let room = MAX_ITEMS.saturating_sub(c.items.len());
     let (mut new, mut skipped, mut left_out) = (Vec::new(), 0, 0);
     let mut offset = 0u32;
     loop {
-        let page = sources::makerworld::collection_models(&state.http, china, &token, &mw, offset, 50).await?;
+        let page = sources::makerworld::collection_models(&state.http, china, token.as_deref(), &mw, offset, 50).await?;
         let n = page.models.len() as u32;
         for m in page.models {
-            if !have.insert(m.id.clone()) {
+            if !have.insert((Source::Makerworld, china, m.id.clone())) {
                 skipped += 1;
             } else if new.len() >= room {
                 left_out += 1;
@@ -351,7 +355,7 @@ pub async fn import_makerworld(state: &Shared, id: &str, url: &str) -> anyhow::R
 /// A new AirSlice collection named after a MakerWorld collection, with its models.
 pub async fn create_from_makerworld(state: &Shared, url: &str) -> anyhow::Result<(LocalCollection, Imported)> {
     let (mw, china) = sources::makerworld::collection_link(url).ok_or_else(|| anyhow!("that's not a link to a MakerWorld collection"))?;
-    let token = state.store.read(|d| d.bambu.token.clone()).await;
+    let token = state.store.read(|d| d.bambu.token_for(china)).await;
     let (title, _) = sources::makerworld::collection_info(&state.http, china, token.as_deref(), &mw).await?;
     let c = create(state, &title).await?;
     match import_makerworld(state, &c.id, url).await {
@@ -532,7 +536,12 @@ pub async fn add_from_job(state: &Shared, id: &str, job_id: &str) -> anyhow::Res
     let stored = format!("{item_id}.{}", sources::extension(&file_name));
     let folder = dir(state, id);
     tokio::fs::create_dir_all(&folder).await?;
-    tokio::fs::copy(&src, folder.join(&stored)).await?;
+    let kept = folder.join(&stored);
+    if let Err(e) = tokio::fs::copy(&src, &kept).await {
+        // Half a file would take room without showing anywhere.
+        let _ = tokio::fs::remove_file(&kept).await;
+        return Err(anyhow!(e).context("copying the file"));
+    }
     keep_file(state, id, item_id, job.model_title.clone(), &file_name, stored, size, None).await
 }
 
@@ -597,7 +606,7 @@ pub async fn add_to_plate(state: &Shared, job_id: &str, id: &str, item_id: &str)
     if it.is_file() {
         let path = file_path(state, id, &it).await?;
         let name = it.file_name.clone().unwrap_or_else(|| format!("{}.3mf", it.title));
-        return jobs::add_extra_from_file(state, job_id, &it.title, &name, &path).await;
+        return jobs::add_extra_from_file(state, job_id, &it.title, &name, &path, format!("{id}/{}", it.id)).await;
     }
     jobs::add_extra(state, job_id, &it.url, None).await
 }
@@ -613,8 +622,25 @@ pub struct Printed {
 
 /// Does this job print this item? Model pages by site and model id, file
 /// links by link, kept files by the collection's mark (or, for prints from
-/// before it was kept, the same uploaded file name).
+/// before it was kept, the same uploaded file name). Models added to the
+/// job's plate count too, when they were part of the slice.
 fn job_matches(collection: &str, item: &CollectionItem, model_id: Option<&str>, job: &Job) -> bool {
+    own_model_matches(collection, item, model_id, job) || job.extras.iter().any(|e| {
+        let sliced = job.slice.as_ref().is_some_and(|s| s.files.iter().any(|f| f.id.as_deref() == Some(e.id.as_str())));
+        sliced
+            && if item.is_file() {
+                e.collection_item.as_deref() == Some(format!("{collection}/{}", item.id).as_str())
+            } else if e.source != item.source {
+                false
+            } else if item.source == Source::Link {
+                e.model_url == item.url
+            } else {
+                model_id.is_some() && sources::parse_link(&e.model_url).ok().map(|l| l.model_id).as_deref() == model_id
+            }
+    })
+}
+
+fn own_model_matches(collection: &str, item: &CollectionItem, model_id: Option<&str>, job: &Job) -> bool {
     if item.is_file() {
         return job.collection_item.as_deref() == Some(format!("{collection}/{}", item.id).as_str())
             || (job.source == Source::Upload && job.collection_item.is_none() && item.file_name.as_deref() == Some(job.file.name.as_str()));
@@ -718,10 +744,45 @@ mod tests {
     }
 
     #[test]
+    fn models_added_to_a_plate_count_as_printed() {
+        use crate::models::PrintOutcome::Finished;
+        let mut j = job(Source::Makerworld, "https://makerworld.com/en/models/1", "1", "a.3mf", Some(Finished), 50);
+        j.extras = serde_json::from_value(serde_json::json!([
+            {"id": "e1", "title": "page", "source": "makerworld", "model_url": "https://makerworld.com/en/models/700000", "cover": null, "input_file": "e1.3mf", "kind": "project"},
+            {"id": "e2", "title": "kept", "source": "upload", "cover": null, "input_file": "e2.stl", "kind": "mesh", "collection_item": "c/i1"},
+            {"id": "e3", "title": "not on this slice", "source": "link", "model_url": "https://nas/a.stl", "cover": null, "input_file": "e3.stl", "kind": "mesh"},
+        ]))
+        .unwrap();
+        let page = item(Source::Makerworld, "https://makerworld.com/models/700000", None);
+        let kept = item(Source::Upload, "", Some("cube.stl"));
+        let link = item(Source::Link, "https://nas/a.stl", None);
+        let jobs = |j: &Job| [j.clone()];
+        assert_eq!(printed("c", &page, &jobs(&j)).count, 0, "not sliced with it");
+        j.slice = Some(
+            serde_json::from_value(serde_json::json!({
+                "plate": 1, "printer_id": "p", "settings": "project", "gcode_entry": "", "output_path": "", "filaments": [], "filament_slots": 1,
+                "files": [{"title": "x", "slots": [1], "copies": 1}, {"id": "e1", "title": "page", "slots": [1], "copies": 1}, {"id": "e2", "title": "kept", "slots": [1], "copies": 2}],
+            }))
+            .unwrap(),
+        );
+        assert_eq!(printed("c", &page, &jobs(&j)).count, 1);
+        assert_eq!(printed("c", &kept, &jobs(&j)).count, 1);
+        assert_eq!(printed("d", &kept, &jobs(&j)).count, 0, "another collection's file");
+        assert_eq!(printed("c", &link, &jobs(&j)).count, 0);
+    }
+
+    #[test]
     fn same_makerworld_model() {
-        assert_eq!(makerworld_model("https://makerworld.com/models/700000").as_deref(), Some("700000"));
-        assert_eq!(makerworld_model("https://makerworld.com/en/models/700000-acorn#profileId-1").as_deref(), Some("700000"));
-        assert_eq!(makerworld_model("https://www.printables.com/model/1"), None);
+        let same = |a: (Source, &str), b: (Source, &str)| same_link(&item(a.0, a.1, None), &item(b.0, b.1, None));
+        let mw = |u| (Source::Makerworld, u);
+        assert!(same(mw("https://makerworld.com/models/700000"), mw("https://makerworld.com/en/models/700000-acorn#profileId-1")));
+        assert!(same(mw("https://makerworld.com/en/models/700000"), mw("https://makerworld.com/models/700000")));
+        assert!(!same(mw("https://makerworld.com/models/700000"), mw("https://makerworld.com/models/70000")));
+        assert!(!same(mw("https://makerworld.com/models/700000"), mw("https://makerworld.com.cn/models/700000")));
+        assert!(!same(mw("https://makerworld.com/models/1"), (Source::Printables, "https://www.printables.com/model/1")));
+        let link = |u| (Source::Link, u);
+        assert!(!same(link("https://nas/a.stl"), link("https://nas/b.stl")));
+        assert!(same(link("https://nas/a.stl"), link("https://nas/a.stl")));
     }
 
     #[test]
