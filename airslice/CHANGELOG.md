@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- MakerWorld models and print profiles get their English title when MakerWorld has one, in the job, on the printer card and in notifications, instead of the language the maker wrote it in.
+
 ## 0.4.15
 
 - AirSlice collections: private collections that live only in AirSlice, shown under Explore like your MakerWorld collections. Paste a link (MakerWorld, Printables, Thingiverse or straight to a model file) or upload 3MF/STL/OBJ/STEP files; uploaded files are kept on the server, with a picture drawn for STL and OBJ. "Save to collection" on model pages and jobs, and right on the start page as soon as a link is pasted, and collections show up when adding a model to the plate.

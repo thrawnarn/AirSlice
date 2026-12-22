@@ -67,6 +67,11 @@ fn s(v: Option<&Value>) -> Option<String> {
     }
 }
 
+/// The title in English when MakerWorld has translated it, else as written.
+fn title(v: &Value) -> Option<String> {
+    s(v.get("titleTranslated")).filter(|t| !t.trim().is_empty()).or_else(|| s(v.get("title")))
+}
+
 /// Printer names from MakerWorld's loosely-typed compatibility blocks.
 fn printer_names(v: Option<&Value>) -> Vec<String> {
     let mut out = Vec::new();
@@ -144,7 +149,7 @@ pub async fn resolve(client: &reqwest::Client, link: &ParsedLink, token: Option<
         }
         files.push(ModelFile {
             id: profile_id,
-            name: s(inst.get("title")).unwrap_or_else(|| "Print profile".into()),
+            name: title(inst).unwrap_or_else(|| "Print profile".into()),
             kind: "profile".into(),
             size_bytes: None,
             thumbnail: s(inst.get("cover")).or_else(|| s(detail.get("cover"))).map(thumb),
@@ -180,7 +185,7 @@ pub async fn resolve(client: &reqwest::Client, link: &ParsedLink, token: Option<
         source: Source::Makerworld,
         model_id: link.model_id.clone(),
         url: link.url.clone(),
-        title: s(design.get("title")).unwrap_or_else(|| format!("MakerWorld model {}", link.model_id)),
+        title: title(&design).unwrap_or_else(|| format!("MakerWorld model {}", link.model_id)),
         author: s(design.pointer("/designCreator/name")),
         cover: s(design.get("coverUrl")).or_else(|| s(design.get("cover"))).map(thumb),
         files,
@@ -237,7 +242,7 @@ fn collection(v: &Value, kind: &'static str) -> Option<Collection> {
     };
     Some(Collection {
         id: s(v.get("id"))?,
-        title: s(v.get("titleTranslated")).or_else(|| s(v.get("title"))).unwrap_or_else(|| "Collection".into()),
+        title: title(v).unwrap_or_else(|| "Collection".into()),
         count: v.get("designCnt").and_then(|n| n.as_u64()),
         covers,
         kind,
@@ -295,7 +300,7 @@ async fn get_public(client: &reqwest::Client, url: &str, token: Option<&str>) ->
 /// A collection's name and model count. Public collections answer without a token.
 pub async fn collection_info(client: &reqwest::Client, china: bool, token: Option<&str>, id: &str) -> anyhow::Result<(String, u64)> {
     let v = get_public(client, &format!("{}/v1/design-service/favorites/{id}", api_base(china)), token).await?;
-    let title = s(v.get("titleTranslated")).or_else(|| s(v.get("title"))).unwrap_or_else(|| format!("Collection {id}"));
+    let title = title(&v).unwrap_or_else(|| format!("Collection {id}"));
     Ok((title, v.get("designCnt").and_then(|n| n.as_u64()).unwrap_or(0)))
 }
 
@@ -322,7 +327,7 @@ pub async fn collection_models(client: &reqwest::Client, china: bool, token: Opt
             let id = s(h.get("id"))?;
             Some(CollectionModel {
                 url: format!("{site}/en/models/{id}"),
-                title: s(h.get("titleTranslated")).or_else(|| s(h.get("title"))).unwrap_or_else(|| format!("Model {id}")),
+                title: title(h).unwrap_or_else(|| format!("Model {id}")),
                 cover: s(h.get("cover")).map(thumb),
                 author: s(h.pointer("/designCreator/name")),
                 prints: h.get("printCount").and_then(|n| n.as_u64()),
@@ -492,6 +497,16 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefers_the_translated_title() {
+        let both = serde_json::json!({"title": "Wandhalter", "titleTranslated": "Wall Mount"});
+        assert_eq!(title(&both).as_deref(), Some("Wall Mount"));
+        for missing in [serde_json::json!(""), serde_json::json!(null)] {
+            let v = serde_json::json!({"title": "Wall Mount", "titleTranslated": missing});
+            assert_eq!(title(&v).as_deref(), Some("Wall Mount"));
+        }
+    }
 
     #[test]
     fn collection_links() {
