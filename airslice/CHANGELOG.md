@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.16
 
 - MakerWorld models and print profiles get their English title when MakerWorld has one, in the job, on the printer card and in notifications, instead of the language the maker wrote it in.
 
