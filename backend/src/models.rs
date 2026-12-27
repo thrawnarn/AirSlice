@@ -756,10 +756,11 @@ pub enum PrintOutcome {
     Unknown,
 }
 
-/// Adjustments for bare meshes (STL/OBJ/STEP) before slicing.
+/// Adjustments before slicing. Bare meshes (STL/OBJ/STEP) take all of them,
+/// projects the size and copies.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct MeshTransform {
-    /// Uniform scale in percent (100 = unchanged).
+    /// Uniform scale in percent (100 = unchanged); a project's whole plate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_percent: Option<f64>,
     /// Number of copies on the plate (1 = just the model).
@@ -812,9 +813,9 @@ impl MeshTransform {
     pub fn orient(&self) -> bool {
         self.auto_orient.unwrap_or(!self.turned() && self.moved().is_none())
     }
-    /// Scale or rotation set; only meshes support those.
-    pub fn changes_shape(&self) -> bool {
-        self.scale_factor().is_some() || self.turned() || self.moved().is_some() || self.auto_orient.is_some()
+    /// Turned, moved or laid flat as one model: only meshes, a project does that per object.
+    pub fn mesh_only(&self) -> bool {
+        self.turned() || self.moved().is_some() || self.auto_orient.is_some()
     }
     pub fn is_identity(&self) -> bool {
         self.scale_factor().is_none() && self.copies() == 1 && !self.turned() && self.moved().is_none() && self.auto_orient.is_none()
@@ -840,7 +841,7 @@ impl MeshTransform {
     pub fn describe(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(f) = self.scale_factor() {
-            parts.push(format!("{:.0} %", f * 100.0));
+            parts.push(percent(f));
         }
         if self.copies() > 1 {
             parts.push(format!("{} copies", self.copies()));
@@ -861,6 +862,11 @@ impl MeshTransform {
     }
 }
 
+/// "150 %", "112.5 %"
+pub fn percent(factor: f64) -> String {
+    format!("{} %", (factor * 1000.0).round() / 10.0)
+}
+
 /// Degrees in 0..360, `None` for no turn.
 fn turn_of(deg: Option<f64>) -> Option<f64> {
     deg.map(|r| r.rem_euclid(360.0)).filter(|r| r.abs() > 0.001 && (360.0 - r).abs() > 0.001)
@@ -877,7 +883,8 @@ pub struct Turn {
     pub y: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub z: f64,
-    /// Moved on the plate after turning, mm (+X right, +Y back).
+    /// Moved on the plate after turning, mm (+X right, +Y back) at the file's own
+    /// size: a plate at 150 % moves it 1.5 times as far.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dx: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -965,7 +972,7 @@ pub struct SliceOptions {
     pub settings: Option<String>,
     pub process_profile: Option<String>,
     pub filament_profile: Option<String>,
-    /// Scale, copies and rotation; only for meshes.
+    /// Size and copies; turning and moving here only for meshes.
     #[serde(default, flatten)]
     pub transform: MeshTransform,
     /// Meshes: slice with the filament loaded in this tray (global tray id,

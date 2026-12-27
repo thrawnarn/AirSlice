@@ -343,6 +343,17 @@ screenshots).
   packing of the turned footprints (GAP 6 mm) centred on the bed, sent as moves. Copies and added models refuse moves (the
   slicer arranges). The view is framed only when the model changes, not after each move/turn. OrcaSlicer 2.4.2's G-code for a
   P1S sits ~2 mm lower in Y than the sliced 3MF's placement (donut and cube, 2026-12-16): Orca's own, not ours.
+- Size of a project (`scale_percent` on a 3MF, `threemf::scale_plates`, run first in `run_slice`; `SizeStepper`, PlatePreview's
+  `scale`): the whole plate scales about the middle of its footprint as the file has it (all its objects, also ones left out) and
+  z = 0. Moves (`Turn::dx/dy`) are mm at 100 % and scale along, so an arranged plate stays arranged. Checked in OrcaSlicer 2.4.2's
+  G-code 2026-12-27. What belongs to a height doesn't follow by itself: `top_z` in `custom_gcode_per_layer.xml`, z in
+  `layer_heights_profile.txt` (dropped without a word when its last z isn't the object's height) and `min_z`/`max_z` in
+  `layer_config_ranges.xml` are scaled too. A pause at `top_z` comes before the layer ending
+  there, so the height to scale is a layer less (5 at 0.2 mm layers = after 4.8, at 150 % after 7.2), and `snap_changes` puts it
+  on the nearest layer: a pocket's roof starts with the first layer whose middle is above it. Not exact with varying layers
+  (logged). Copies of an object on other plates get the size but stay there, or OrcaSlicer prints them along. `single_plate` renumbers plates but not
+  those files, so a size with added models or combined plates is refused when the plate has any (`has_height_content`).
+  Quick-print refuses a size for 3MFs (`unseen_size`). Objects are counted after slicing (`too_big`).
 - Plain 3MFs (CAD exports, no `Metadata/model_settings.config`, `threemf::is_plain`): OrcaSlicer lays their build items out one by
   one (a SolidCraft donut's icing and sprinkles ended up beside it, "floating cantilever"), and kept in place as separate objects it
   refuses with -101 "G-code conflicts". `jobs::finish_input` runs `threemf::join_touching` (items whose footprints overlap become

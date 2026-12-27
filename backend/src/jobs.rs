@@ -390,12 +390,22 @@ pub async fn create(
             return;
         }
         let Some(job) = get_job(&st, &id).await else { return };
+        if job.auto && unseen_size(&job) {
+            fail(&st, &id, &anyhow!("quick-print can't change the size of a 3MF file: open the job, look at the preview and slice it from there")).await;
+            return;
+        }
         if let (true, Some(opts)) = (job.auto, job.auto_slice.clone())
             && let Err(e) = slice(&st, &id, opts).await {
                 fail(&st, &id, &e).await;
             }
     });
     Ok(job)
+}
+
+/// A job that starts by itself (quick-print) with a new size for a whole project,
+/// which nobody would see first.
+fn unseen_size(job: &Job) -> bool {
+    job.inspection.as_ref().is_some_and(|i| i.kind != "mesh") && job.auto_slice.as_ref().is_some_and(|o| o.transform.scale_factor().is_some())
 }
 
 pub(crate) async fn insert_job(state: &Shared, job: &Job) -> anyhow::Result<()> {
@@ -1059,10 +1069,11 @@ pub fn chosen_rotations(inspection: &Inspection, opts: &SliceOptions) -> anyhow:
 pub fn plan(inspection: &Inspection, printer: &Printer, opts: &SliceOptions) -> Plan {
     let copies = opts.transform.copies();
     if inspection.kind == "sliced" {
-        // Copies, leaving objects out or adding models means slicing the file again.
+        // Copies, another size, leaving objects out or adding models means slicing the file again.
         let partial = chosen_objects(inspection, opts).ok().flatten().is_some();
         let turned = chosen_rotations(inspection, opts).map(|r| !r.is_empty()).unwrap_or(false);
-        return if copies > 1 || partial || turned || !opts.extras.is_empty() || !opts.also_plates.is_empty() { Plan::Project { copies } } else { Plan::Presliced };
+        let scaled = opts.transform.scale_factor().is_some();
+        return if copies > 1 || partial || turned || scaled || !opts.extras.is_empty() || !opts.also_plates.is_empty() { Plan::Project { copies } } else { Plan::Presliced };
     }
     let process = opts.process_profile.clone().or_else(|| printer.process_profile.clone());
     if inspection.kind == "mesh" {
@@ -1184,8 +1195,8 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         None => inspection.plates.first().map(|p| p.index).unwrap_or(1),
     };
     if !opts.transform.is_identity() {
-        if inspection.kind != "mesh" && opts.transform.changes_shape() {
-            bail!("scale and rotation are only available for STL, OBJ and STEP files");
+        if inspection.kind != "mesh" && opts.transform.mesh_only() {
+            bail!("turning or moving the whole model is only available for STL, OBJ and STEP files; use rotations for a project's objects");
         }
         opts.transform.validate().map_err(|e| anyhow!(e))?;
     }
@@ -1202,6 +1213,15 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
     let also_plates: Vec<u32> = inspection.plates.iter().map(|p| p.index).filter(|i| *i != plate && opts.also_plates.contains(i)).collect();
     if also_plates.len() < opts.also_plates.iter().filter(|p| **p != plate).count() {
         bail!("one of the plates to combine doesn't exist");
+    }
+    // A project's size goes into the file (`threemf::scale_plates`); a mesh's to OrcaSlicer.
+    let scale = opts.transform.scale_factor().filter(|_| inspection.kind != "mesh");
+    if scale.is_some() && (!chosen.is_empty() || !also_plates.is_empty()) {
+        // Putting models together (`threemf::single_plate`) loses track of these.
+        let (path, on) = (input.clone(), std::iter::once(plate).chain(also_plates.iter().copied()).collect::<Vec<u32>>());
+        if tokio::task::spawn_blocking(move || threemf::has_height_content(&path, &on)).await? {
+            bail!("This file has pauses, filament changes or layer settings at set heights, which can't follow a new size when models or plates are put together. Print it at 100 %, or on its own.");
+        }
     }
     // A project without filament information has no slots to add to.
     let mesh = inspection.kind == "mesh";
@@ -1257,6 +1277,10 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
         n => format!("{objects_note}, {n} objects turned or moved"),
     };
     let tf_note = match &plan {
+        _ if scale.is_some() => {
+            let size = MeshTransform { scale_percent: opts.transform.scale_percent, copies: opts.transform.copies, ..Default::default() };
+            format!(" ({})", size.describe())
+        }
         Plan::Printer { transform, .. } if !transform.describe().is_empty() => format!(" ({})", transform.describe()),
         Plan::Project { copies } if *copies > 1 => format!(" ({copies} copies)"),
         _ => String::new(),
@@ -1348,7 +1372,7 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
     let id = id.to_string();
     let asked = SliceOptions { printer_id: Some(printer.id.clone()), plate: Some(plate), ..opts };
     tokio::spawn(async move {
-        if let Err(e) = run_slice(&st, &id, &input, &printer, plate, plan, &filaments, bed_type.as_deref(), keep, &rotations, expected_objects, tweaks, &slice_extras, &merge, &also_plates).await {
+        if let Err(e) = run_slice(&st, &id, &input, &printer, plate, plan, &filaments, bed_type.as_deref(), keep, scale, &rotations, expected_objects, tweaks, &slice_extras, &merge, &also_plates).await {
             fail(&st, &id, &e).await;
             let _ = update_job(&st, &id, |j| j.auto_queue = false).await;
             // A queued print that kept its place while slicing leaves the queue.
@@ -1456,6 +1480,13 @@ async fn check_copies(sliced: &std::path::Path, plate: u32, per_copy: u32, copie
     Ok(())
 }
 
+/// OrcaSlicer's errors when nothing, or not everything, is on the plate.
+const OFF_PLATE: [&str; 2] = ["has no object fully inside it", "located over the boundary of the heated bed"];
+
+fn too_big(scale: Option<f64>) -> String {
+    format!("At {} not everything fits on the plate. Make it smaller, arrange the objects or leave some out.", crate::models::percent(scale.unwrap_or(1.0)))
+}
+
 /// Added models that don't fit go to another plate without a word, like copies.
 async fn check_all_placed(sliced: &std::path::Path, plate: u32, expected: u32) -> anyhow::Result<()> {
     let path = sliced.to_path_buf();
@@ -1476,6 +1507,11 @@ fn fitted_copies(on_plate: u32, per_copy: u32) -> u32 {
     on_plate / per_copy.max(1)
 }
 
+/// Moves are kept at the file's own size, so an arranged plate stays arranged at another.
+fn scaled_moves(rotations: &[(String, crate::models::Turn)], factor: f64) -> Vec<(String, crate::models::Turn)> {
+    rotations.iter().map(|(id, t)| (id.clone(), crate::models::Turn { dx: t.dx * factor, dy: t.dy * factor, ..*t })).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_slice(
     state: &Shared,
@@ -1487,6 +1523,7 @@ async fn run_slice(
     filaments: &[SliceFilament],
     bed_type: Option<&str>,
     keep: Option<Vec<String>>,
+    scale: Option<f64>,
     rotations: &[(String, crate::models::Turn)],
     expected_objects: u32,
     tweaks: crate::models::SliceTweaks,
@@ -1519,6 +1556,20 @@ async fn run_slice(
     } else {
         input
     };
+    // Another size, before anything else: moves are in the file's own size, and
+    // the plate's middle counts the objects left out below.
+    let scale = scale.filter(|_| !matches!(plan, Plan::Presliced));
+    let sized;
+    let input = match scale {
+        Some(factor) => {
+            let (src, dest) = (input.clone(), dir.join("input-scaled.3mf"));
+            sized = dest.clone();
+            let on: Vec<u32> = std::iter::once(plate).chain(also_plates.iter().copied()).collect();
+            tokio::task::spawn_blocking(move || threemf::scale_plates(&src, &dest, &on, factor)).await??;
+            &sized
+        }
+        None => input,
+    };
     // Only some objects: take the others off the plate first.
     let edited;
     let input = match keep {
@@ -1535,7 +1586,8 @@ async fn run_slice(
     let input = if rotations.is_empty() || matches!(plan, Plan::Presliced) {
         input
     } else {
-        let (src, dest, rot) = (input.clone(), dir.join("input-turned.3mf"), rotations.to_vec());
+        let rot = scaled_moves(rotations, scale.unwrap_or(1.0));
+        let (src, dest) = (input.clone(), dir.join("input-turned.3mf"));
         turned = dest.clone();
         tokio::task::spawn_blocking(move || threemf::rotate_objects(&src, &dest, &rot)).await??;
         &turned
@@ -1601,6 +1653,7 @@ async fn run_slice(
                     // Copies of a project are laid out again; bare meshes always are.
                     arrange: mesh || copies > 1,
                     orient: mesh && transform.orient(),
+                    scaled: scale.is_some(),
                     scale: transform.scale_factor(),
                     rotate_z: transform.rotation(),
                     rotate_x: transform.tilt_x(),
@@ -1617,6 +1670,7 @@ async fn run_slice(
             state.set_progress(id, None);
             let out = match out {
                 Ok(o) => o,
+                Err(e) if scale.is_some() && OFF_PLATE.iter().any(|s| e.to_string().contains(s)) => bail!("{}", too_big(scale)),
                 Err(e) => return Err(e),
             };
             for note in &out.notes {
@@ -1651,6 +1705,11 @@ async fn run_slice(
                 check_all_placed(&final_path, plate, base + out.extra_objects).await?;
             } else if copies > 1 {
                 check_copies(&final_path, plate, expected_objects.max(1), copies).await?;
+            } else if scale.is_some() {
+                // OrcaSlicer leaves out what stands outside the plate.
+                if check_all_placed(&final_path, plate, expected_objects).await.is_err() {
+                    bail!("{}", too_big(scale));
+                }
             }
             (final_path, label)
         }
@@ -1674,6 +1733,14 @@ async fn run_slice(
         weight_g: result.weight_g,
         settings: settings.to_string(),
         transform: match &plan {
+            _ if scale.is_some() => {
+                let copies = match &plan {
+                    Plan::Printer { transform, .. } => transform.copies(),
+                    Plan::Project { copies } => *copies,
+                    Plan::Presliced => 1,
+                };
+                Some(MeshTransform { scale_percent: scale.map(|s| (s * 1e6).round() / 1e4), copies: (copies > 1).then_some(copies), ..Default::default() })
+            }
             Plan::Printer { transform, .. } if !transform.is_identity() => Some(transform.clone()),
             _ => None,
         },
@@ -1696,7 +1763,7 @@ async fn run_slice(
         );
         j.output_file = file_name;
         // Remember the result on the plate, for its card when choosing again.
-        if let Some(p) = j.inspection.as_mut().filter(|_| extras.is_empty() && also_plates.is_empty()).and_then(|i| i.plates.iter_mut().find(|p| p.index == outcome.plate)) {
+        if let Some(p) = j.inspection.as_mut().filter(|_| extras.is_empty() && also_plates.is_empty() && scale.is_none()).and_then(|i| i.plates.iter_mut().find(|p| p.index == outcome.plate)) {
             p.prediction_secs = outcome.prediction_secs.or(p.prediction_secs);
             p.weight_g = outcome.weight_g.or(p.weight_g);
         }
@@ -2854,7 +2921,8 @@ pub async fn queue_next_plate(state: &Shared, id: &str) -> anyhow::Result<Job> {
         settings: (sliced.settings != "presliced").then(|| sliced.settings.clone()),
         process_profile: None,
         filament_profile: None,
-        transform: Default::default(),
+        // The file's other plates belong together with this one: same size.
+        transform: MeshTransform { scale_percent: sliced.options.as_ref().and_then(|o| o.transform.scale_percent), ..Default::default() },
         tray_id: None,
         tray_ids,
         objects: None,
@@ -3093,6 +3161,103 @@ mod flow_tests {
 
     fn done(state: &Shared) {
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    fn sized(percent: f64) -> SliceOptions {
+        SliceOptions { transform: MeshTransform { scale_percent: Some(percent), ..Default::default() }, ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_file_with_plates_takes_a_size() {
+        let state = app(50).await;
+        let j = upload(&state, "two.gcode.3mf", 2).await;
+        // At its own size it prints as it came; at another it's sliced again.
+        let insp = j.inspection.clone().unwrap();
+        let printer = find_printer(&state, None).await.unwrap();
+        assert_eq!(plan(&insp, &printer, &sized(100.0)), Plan::Presliced);
+        assert_eq!(plan(&insp, &printer, &sized(150.0)), Plan::Project { copies: 1 });
+        // A project's size goes into the file: the printer's settings mustn't scale it once more.
+        let project = Inspection { kind: "project".into(), ..insp.clone() };
+        let o = SliceOptions { settings: Some("printer".into()), ..sized(150.0) };
+        assert!(matches!(plan(&project, &printer, &o), Plan::Printer { transform, .. } if transform.scale_factor().is_none()));
+        for (percent, turn, by, says) in [(150.0, Some(90.0), None, "rotations"), (150.0, None, Some(5.0), "rotations"), (0.5, None, None, "between 1 %"), (2000.0, None, None, "between 1 %")] {
+            let mut o = sized(percent);
+            o.transform.rotate_z = turn;
+            o.transform.move_x = by;
+            let e = slice(&state, &j.id, o).await.unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        // An arranged plate keeps its proportions.
+        let moved = [("2".to_string(), crate::models::Turn { z: 45.0, dx: 10.0, dy: -4.0, ..Default::default() })];
+        assert_eq!(scaled_moves(&moved, 1.5)[0].1, crate::models::Turn { z: 45.0, dx: 15.0, dy: -6.0, ..Default::default() });
+        // Accepted; there is no OrcaSlicer here to finish it.
+        let started = slice(&state, &j.id, sized(150.0)).await.unwrap();
+        assert_eq!(started.state, JobState::Slicing);
+        assert!(started.log.iter().any(|l| format!("{l:?}").contains("(150 %)")), "{:?}", started.log);
+        assert_eq!(settled(&state, &j.id).await.state, JobState::Failed);
+        done(&state);
+    }
+
+    #[tokio::test]
+    async fn a_size_isnt_lost_or_mixed_up_between_plates() {
+        let state = app(50).await;
+        let j = upload(&state, "two.gcode.3mf", 2).await;
+        slice(&state, &j.id, SliceOptions { plate: Some(1), ..Default::default() }).await.unwrap();
+        assert_eq!(settled(&state, &j.id).await.state, JobState::Sliced);
+        update_job(&state, &j.id, |j| {
+            j.slice.as_mut().unwrap().options.as_mut().unwrap().transform.scale_percent = Some(150.0);
+            j.state = JobState::Started;
+            j.print = Some(serde_json::from_value(serde_json::json!({"printer_id": "p", "remote_file": "two.gcode.3mf", "started_at": 1, "use_ams": false, "ams_mapping": []})).unwrap());
+        })
+        .await
+        .unwrap();
+        let next = queue_next_plate(&state, &j.id).await.unwrap();
+        let next = settled(&state, &next.id).await;
+        assert!(next.log.iter().any(|l| format!("{l:?}").contains("(150 %)")), "{:?}", next.log);
+
+        // Plates put together lose what happens at a height, so a size is refused then.
+        let two = upload(&state, "two.gcode.3mf", 2).await;
+        let file = job_dir(&state, &two.id).join(two.input_file.as_deref().unwrap());
+        let changes = br#"<custom_gcodes_per_layer><plate><plate_info id="2"/><layer top_z="5" type="1"/></plate></custom_gcodes_per_layer>"#;
+        threemf::tests::make_3mf(&file, &[("Metadata/custom_gcode_per_layer.xml", changes)]);
+        let e = slice(&state, &two.id, SliceOptions { plate: Some(1), also_plates: vec![2], ..sized(150.0) }).await.unwrap_err().to_string();
+        assert!(e.contains("pauses"), "{e}");
+        // The same with an added model.
+        update_job(&state, &two.id, |j| {
+            j.extras = serde_json::from_value(serde_json::json!([{"id": "x", "title": "Cube", "source": "upload", "cover": null, "input_file": "cube.stl", "kind": "mesh"}])).unwrap();
+        })
+        .await
+        .unwrap();
+        let extras = vec![ExtraChoice { id: "x".into(), ..Default::default() }];
+        let e = slice(&state, &two.id, SliceOptions { plate: Some(2), extras, ..sized(150.0) }).await.unwrap_err().to_string();
+        assert!(e.contains("pauses"), "{e}");
+        done(&state);
+    }
+
+    #[tokio::test]
+    async fn quick_print_doesnt_resize_a_project() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let state = app(50).await;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/two.gcode.3mf", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = server.accept().await {
+                let _ = s.read(&mut [0; 4096]).await;
+                let file = sliced_file(2);
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", file.len()).as_bytes()).await;
+                let _ = s.write_all(&file).await;
+            }
+        });
+        let j = create(&state, &url, None, Some((sized(150.0), PrintOptions::default()))).await.unwrap();
+        for _ in 0..100 {
+            if get_job(&state, &j.id).await.unwrap().state == JobState::Failed {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let j = get_job(&state, &j.id).await.unwrap();
+        assert!(j.error.as_deref().is_some_and(|e| e.contains("quick-print")), "{:?} {:?}", j.state, j.error);
+        done(&state);
     }
 
     #[tokio::test]

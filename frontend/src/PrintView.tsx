@@ -766,6 +766,7 @@ function FileCard({ title, cover, summary, open, onToggle, children }: { title: 
 /** The added models, each with its own settings. */
 function PlateExtras({
   job,
+  scaled,
   picks,
   trays,
   onPick,
@@ -778,6 +779,8 @@ function PlateExtras({
 }: {
   job: Job;
   printer: Printer | null;
+  /** The first file isn't printed at its own size. */
+  scaled: boolean;
   picks: Record<string, ExtraPick>;
   trays: Tray[];
   onPick: (id: string, pick: Partial<ExtraPick>) => void;
@@ -847,6 +850,7 @@ function PlateExtras({
                 <TrayPicker title={tr("Print {0} with", [x.title])} trays={trays} value={pick.tray} onChange={(id) => onPick(x.id, { tray: id })} onManage={onManage} spools={spools} />
               </div>
             )}
+            {scaled && <p className="faint small" style={{ margin: 0 }}>{tr("Keeps its own size: Size only changes the first file.")}</p>}
             <CopiesStepper value={pick.copies} onChange={(n) => onPick(x.id, { copies: n })} />
             <button type="button" className="btn small" style={{ marginTop: 8 }} disabled={busy} onClick={() => void remove(x.id)}>
               {tr("Remove from the plate")}
@@ -896,12 +900,16 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
   const [colourWarnings, setColourWarnings] = useState<string[]>([]);
   const [showTrays, setShowTrays] = useState(false);
   const [copies, setCopies] = useState(1);
+  // A project's size in percent, for all its plates: they belong together.
+  const [size, setSize] = useState(100);
   const [openFile, setOpenFile] = useState(BASE_FILE);
   const plates = usePlates();
   const costSettings = useCostSettings();
   // Before slicing: a rough cost from the file's own numbers for a plate,
   // times the copies for the chosen one.
   const plateCost = (p: PlateInfo): string | null => {
+    // The file's numbers are for its own size.
+    if (isScaled(size)) return null;
     const one = roughCost(costSettings, p.prediction_secs, p.weight_g);
     if (!one) return null;
     if (p.index !== plate || copies <= 1) return `≈\u00a0${money(one)}`;
@@ -1030,7 +1038,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
   const extraPick = (id: string): ExtraPick => extraPicks[id] ?? { copies: 1, tray: trayIds?.find((t, i) => t >= 0 && onPlate(i)) ?? loaded[0]?.id ?? -1 };
   const pickExtra = (id: string, pick: Partial<ExtraPick>) => setExtraPicks((p) => ({ ...p, [id]: { ...extraPick(id), ...pick } }));
   const combining = extras.length > 0 || alsoPlates.length > 0;
-  const reslice = insp.kind === "sliced" && (copies > 1 || excluded.length > 0 || anyTurned || combining);
+  const reslice = insp.kind === "sliced" && (copies > 1 || isScaled(size) || excluded.length > 0 || anyTurned || combining);
   const effective = insp.kind === "sliced" ? (reslice ? "project" : "presliced") : mesh ? "printer" : mode === "auto" ? (sameModel ? "project" : "printer") : mode;
   const anyTray = (trayIds ?? []).some((t) => t >= 0);
   // Where the plate's content is, from the preview; for which printers it fits.
@@ -1048,7 +1056,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
     filament_profile: mesh && filament ? filament : undefined,
     tray_id: mesh && chosenTray ? chosenTray.id : undefined,
     tray_ids: !mesh && anyTray ? trayIds : undefined,
-    ...(mesh ? cleanTransform(transform) : copies > 1 ? { copies } : {}),
+    ...(mesh ? cleanTransform(transform) : cleanTransform({ copies, scale_percent: size })),
     also_plates: index === plate && alsoPlates.length ? alsoPlates : undefined,
     tweaks: effective === "presliced" ? undefined : cleanTweaks(tweaks),
     extras: extras.length
@@ -1135,7 +1143,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
       <FileCard
         title={job.model_title}
         cover={job.model_cover}
-        summary={[insp.plates.length > 1 ? tr("Plate {0}", [plate]) : null, (mesh ? transform.copies ?? 1 : copies) > 1 ? tr("{0} copies", [mesh ? transform.copies ?? 1 : copies]) : null, ...slots.map((_, i) => (onPlate(i) ? trayOf(i) : null)).filter(Boolean).map((t) => trayLabel(t!))].filter(Boolean).join(" · ")}
+        summary={[insp.plates.length > 1 ? tr("Plate {0}", [plate]) : null, isScaled(mesh ? transform.scale_percent ?? 100 : size) ? tr("Size {0} %", [mesh ? transform.scale_percent ?? 100 : size]) : null, (mesh ? transform.copies ?? 1 : copies) > 1 ? tr("{0} copies", [mesh ? transform.copies ?? 1 : copies]) : null, ...slots.map((_, i) => (onPlate(i) ? trayOf(i) : null)).filter(Boolean).map((t) => trayLabel(t!))].filter(Boolean).join(" · ")}
         open={openFile === BASE_FILE || !extras.length}
         onToggle={extras.length ? () => setOpenFile(openFile === BASE_FILE ? "" : BASE_FILE) : undefined}
       >
@@ -1216,6 +1224,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
         printerId={printerId || undefined}
         source="input"
         transform={mesh ? transform : undefined}
+        scale={mesh ? undefined : size}
         colorFor={mesh ? meshColorFor : projectColorFor}
         hidden={excluded}
         bed={!mesh && effective === "printer" ? printer?.bed : undefined}
@@ -1352,6 +1361,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
         <TransformControls value={transform} onChange={setTransform} />
       ) : (
         <div className="panel transform">
+          <SizeStepper value={size} onChange={setSize} />
           <CopiesStepper value={copies} onChange={setCopies} />
           {plateObjects.length > 0 && (
             <ObjectRotate
@@ -1382,6 +1392,7 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
         <PlateExtras
           job={job}
           printer={printer}
+          scaled={isScaled(mesh ? transform.scale_percent ?? 100 : size)}
           picks={Object.fromEntries(extras.map((x) => [x.id, extraPick(x.id)]))}
           trays={loaded}
           onPick={pickExtra}
@@ -1418,6 +1429,8 @@ function SliceOptions({ job, printers, onChange }: { job: Job; printers: Printer
         <Notice>
           {combining
             ? tr("This file is already sliced. It will be sliced again together with the added models.")
+            : isScaled(size)
+              ? tr("This file is already sliced. It will be sliced again at the new size.")
             : reslice
               ? tr("This file is already sliced. It will be sliced again to fit {0} copies.", [copies])
               : tr("This file is already sliced, so it goes straight to the printer.")}
@@ -2197,6 +2210,44 @@ function cleanTransform(t: MeshTransform): MeshTransform {
   return out;
 }
 
+function SizeStepper({ value, onChange }: { value: number; onChange: (percent: number) => void }) {
+  return (
+    <>
+      <div className="tf-row">
+        <span className="tf-label">{tr("Size")}</span>
+        <div className="row" style={{ gap: 6 }}>
+          <button type="button" className="btn small" aria-label={tr("Smaller")} onClick={() => onChange(Math.max(10, Math.round(value - 10)))}>
+            −
+          </button>
+          <label className="tf-num">
+            <input
+              className="input num"
+              type="number"
+              inputMode="decimal"
+              min={1}
+              max={1000}
+              value={value}
+              onChange={(e) => onChange(Number(e.target.value) ? Math.min(1000, Math.max(1, Number(e.target.value))) : 100)}
+              aria-label={tr("Size in percent")}
+            />
+            <span>%</span>
+          </label>
+          <button type="button" className="btn small" aria-label={tr("Larger")} onClick={() => onChange(Math.min(1000, Math.round(value + 10)))}>
+            +
+          </button>
+        </div>
+      </div>
+      {isScaled(value) && (
+        <p className="faint small" style={{ margin: 0 }}>
+          {tr("Holes, threads and snap fits change size too, so parts may no longer fit bought hardware.")}
+        </p>
+      )}
+    </>
+  );
+}
+
+const isScaled = (percent: number) => Math.abs(percent - 100) > 0.01;
+
 function CopiesStepper({ value, onChange }: { value: number; onChange: (n: number) => void }) {
   return (
     <div className="tf-row">
@@ -2314,30 +2365,7 @@ function TransformControls({ value, onChange }: { value: MeshTransform; onChange
   const set = (patch: Partial<MeshTransform>) => onChange({ ...value, ...patch });
   return (
     <div className="panel transform">
-      <div className="tf-row">
-        <span className="tf-label">{tr("Size")}</span>
-        <div className="row" style={{ gap: 6 }}>
-          <button type="button" className="btn small" aria-label={tr("Smaller")} onClick={() => set({ scale_percent: Math.max(10, Math.round(scale - 10)) })}>
-            −
-          </button>
-          <label className="tf-num">
-            <input
-              className="input num"
-              type="number"
-              inputMode="decimal"
-              min={1}
-              max={1000}
-              value={scale}
-              onChange={(e) => set({ scale_percent: Number(e.target.value) || 100 })}
-              aria-label={tr("Size in percent")}
-            />
-            <span>%</span>
-          </label>
-          <button type="button" className="btn small" aria-label={tr("Larger")} onClick={() => set({ scale_percent: Math.min(1000, Math.round(scale + 10)) })}>
-            +
-          </button>
-        </div>
-      </div>
+      <SizeStepper value={scale} onChange={(v) => set({ scale_percent: v })} />
       <CopiesStepper value={copies} onChange={(c) => set({ copies: c })} />
       <div className="tf-row">
         <span className="tf-label">{tr("Rotate")}</span>
@@ -2493,7 +2521,7 @@ function costTitle(c: { filament: number | null; machine: number | null; currenc
 
 function describeTransform(t: MeshTransform): string {
   const parts: string[] = [];
-  if (t.scale_percent && Math.abs(t.scale_percent - 100) > 0.01) parts.push(tr("Size {0} %", [Math.round(t.scale_percent)]));
+  if (t.scale_percent && Math.abs(t.scale_percent - 100) > 0.01) parts.push(tr("Size {0} %", [Math.round(t.scale_percent * 10) / 10]));
   if (t.copies && t.copies > 1) parts.push(`${t.copies} copies`);
   if (t.rotate_x && t.rotate_x % 360 !== 0) parts.push(tr("tipped {0}° forward", [norm(t.rotate_x)]));
   if (t.rotate_y && t.rotate_y % 360 !== 0) parts.push(tr("tipped {0}° sideways", [norm(t.rotate_y)]));

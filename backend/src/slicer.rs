@@ -355,7 +355,9 @@ pub struct SliceRequest<'a> {
     pub arrange: bool,
     /// Auto-orient (for bare meshes).
     pub orient: bool,
-    /// Scale factor (1.0 = unchanged).
+    /// The project was scaled: what happens at a height may now fall inside a layer.
+    pub scaled: bool,
+    /// Scale factor for a bare mesh (1.0 = unchanged).
     pub scale: Option<f64>,
     /// Rotation around Z in degrees.
     pub rotate_z: Option<f64>,
@@ -694,6 +696,24 @@ impl Slicer {
             }
             input = project;
             transform = Transform { copies: req.copies, arrange: true, ..Transform::default() };
+        }
+
+        if req.scaled && !together && is_3mf(&input) && crate::threemf::has_changes(&input, plate) {
+            let own = (crate::threemf::has_layer_profile(&input) && req.variable_layers != Some("off")) || crate::threemf::has_own_layers(&input);
+            if variable.is_some() || own {
+                notes.push("pauses and filament changes follow the size, but with varying layer heights they can be a layer or two off: check them in the layer view".into());
+            } else {
+                let layers = layer_limits(None, process_path.as_deref(), &input, req.overrides);
+                // Before the chosen settings went into it.
+                let made = crate::threemf::file_layers(req.input);
+                let dest = req.work_dir.join("input-heights.3mf");
+                let (src, d) = (input.clone(), dest.clone());
+                let at = tokio::task::spawn_blocking(move || crate::threemf::snap_changes(&src, &d, plate, made, layers.first, layers.layer)).await??;
+                if !at.is_empty() {
+                    input = dest;
+                    notes.push(format!("pauses and filament changes moved with the size, now after {} mm", at.iter().map(|z| format!("{z:.2}")).collect::<Vec<_>>().join(", ")));
+                }
+            }
         }
 
         // Variable layer height goes into the project the slice reads.
@@ -1461,6 +1481,7 @@ mod tests {
             filaments: &[],
             arrange: true,
             orient: false,
+            scaled: false,
             scale: Some(1.5),
             rotate_z: Some(90.0),
             rotate_x: None,

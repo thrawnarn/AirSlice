@@ -42,6 +42,8 @@ type Props = {
   colorFor?: (filament: number, fileColor: string | null) => string | null;
   /** Bare meshes: size/copies/rotation to apply before display. */
   transform?: MeshTransform;
+  /** Projects: the plate's size in percent, about its middle as the file has it (like the slicer: `threemf::scale_plates`). */
+  scale?: number;
   /** Shown under the size readout. */
   note?: string;
   /** Object ids left out of the print, not drawn. */
@@ -50,7 +52,7 @@ type Props = {
   rotations?: Record<string, Turn>;
   /** Offers "Lay on face": the tapped face goes down. Gets the object id (null for a bare mesh) and its new turn. */
   onLayFace?: (objectId: string | null, turn: Turn) => void;
-  /** Offers "Move" (drag an object) and "Arrange". Gets each moved object's id (null for a bare mesh) and its whole move in mm. */
+  /** Offers "Move" (drag an object) and "Arrange". Gets each moved object's id (null for a bare mesh) and its whole move in mm (a project's: at 100 %). */
   onMove?: (moves: { id: string | null; dx: number; dy: number }[]) => void;
   /** The plate it will be sliced for, when that isn't the file's own. */
   bed?: Bed;
@@ -129,7 +131,7 @@ function plateTexture(width: number, depth: number): THREE.CanvasTexture {
   return t;
 }
 
-export default function PlatePreview({ jobId, plate, printerId, source, colorFor, transform, note, hidden, rotations, onLayFace, onMove, bed: targetBed, onLayout }: Props) {
+export default function PlatePreview({ jobId, plate, printerId, source, colorFor, transform, note, hidden, rotations, scale: percent = 100, onLayFace, onMove, bed: targetBed, onLayout }: Props) {
   const [picking, setPicking] = useState(false);
   const [moving, setMoving] = useState(false);
   const [offPlate, setOffPlate] = useState(false);
@@ -162,6 +164,8 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const data = useMemo(() => (loaded && targetBed ? { ...loaded, bed: targetBed } : loaded), [loaded, bedKey]);
   const fileBed = loaded?.bed;
+  // A project's moves are kept at its own size, so an arranged plate stays arranged at another.
+  const scale = loaded?.kind === "layout" && percent > 0 ? percent / 100 : 1;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const three = useRef<{
@@ -406,12 +410,14 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
         entry.g.add(mesh);
       });
       // Like the slicer: the footprint's middle stays put (plus the move) and the lowest point keeps its height.
+      const mid = [(data.bounds[0] + data.bounds[3]) / 2, (data.bounds[1] + data.bounds[4]) / 2];
       for (const { g, box, id } of groups.values()) {
         const c = box.getCenter(new THREE.Vector3());
         const turn = rotations?.[id] ?? {};
         const move: [number, number] = [turn.dx ?? 0, turn.dy ?? 0];
         g.children.forEach((m) => m.position.set(-c.x, -c.y, -c.z));
-        placeTurned(g, turn, c.x + move[0], c.y + move[1], box.min.z);
+        g.scale.setScalar(scale);
+        placeTurned(g, turn, mid[0] + (c.x - mid[0] + move[0]) * scale, mid[1] + (c.y - mid[1] + move[1]) * scale, box.min.z * scale);
         g.userData.turned = true;
         g.userData.movable = { id, move } satisfies Movable;
         t.models.add(g);
@@ -459,12 +465,12 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
     setOffPlate(!all.isEmpty() && (all.min.x < -0.5 || all.min.y < -0.5 || all.max.x > data.bed.width + 0.5 || all.max.y > data.bed.depth + 0.5));
     setPlacedSize(data.kind === "layout" && !all.isEmpty() ? [placed.x, placed.y, placed.z] : null);
     // Frame the view when the model changes, not after every move or turn.
-    const view = `${data.bed.width}/${data.bounds.join()}/${data.kind === "model" ? `${layout.s}/${layout.copies.length}` : ""}`;
+    const view = `${data.bed.width}/${data.bounds.join()}/${data.kind === "model" ? `${layout.s}/${layout.copies.length}` : scale}`;
     if (fitted.current !== view) {
       fitted.current = view;
       t.fit();
     } else t.render();
-  }, [data, layout, geometries, colorFor, hidden?.join(), JSON.stringify(rotations ?? {}), showSupports && !!supports?.length, transform?.auto_orient]);
+  }, [data, layout, geometries, colorFor, hidden?.join(), JSON.stringify(rotations ?? {}), scale, showSupports && !!supports?.length, transform?.auto_orient]);
 
   // Supports as lines, one layer above the other.
   useEffect(() => {
@@ -582,8 +588,8 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
       drag = null;
       if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
       if (!d || Math.hypot(d.x, d.y) < 0.05) return;
-      const r = (v: number) => Math.round(v * 10) / 10;
-      onMove([{ id: movable.id, dx: r(movable.move[0] + d.x), dy: r(movable.move[1] + d.y) }]);
+      const r = (v: number) => Math.round(v * 100) / 100;
+      onMove([{ id: movable.id, dx: r(movable.move[0] + d.x / scale), dy: r(movable.move[1] + d.y / scale) }]);
     };
     const opts = { capture: true };
     holderEl.addEventListener("pointerdown", down, opts);
@@ -598,7 +604,7 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
       holderEl.removeEventListener("pointercancel", up, opts);
       canvas.style.cursor = "";
     };
-  }, [moving, onMove, data]);
+  }, [moving, onMove, data, scale]);
 
   /** Lay the objects out in rows across the middle of the plate, GAP apart, as they stand now. */
   const arrange = () => {
@@ -615,8 +621,8 @@ export default function PlatePreview({ jobId, plate, printerId, source, colorFor
     }
     const list = [...items].map(([id, { box, move }]) => ({ id, move, w: box.max.x - box.min.x, d: box.max.y - box.min.y, cx: (box.min.x + box.max.x) / 2, cy: (box.min.y + box.max.y) / 2 }));
     if (!list.length) return;
-    const r = (v: number) => Math.round(v * 10) / 10;
-    onMove(arrangeOn(list, data.bed).placed.map(({ item, cx, cy }) => ({ id: item.id, dx: r(item.move[0] + cx - item.cx), dy: r(item.move[1] + cy - item.cy) })));
+    const r = (v: number) => Math.round(v * 100) / 100;
+    onMove(arrangeOn(list, data.bed).placed.map(({ item, cx, cy }) => ({ id: item.id, dx: r(item.move[0] + (cx - item.cx) / scale), dy: r(item.move[1] + (cy - item.cy) / scale) })));
   };
   const canMove = !!onMove && !!data && (data.kind === "layout" || (layout?.copies.length ?? 0) === 1);
 

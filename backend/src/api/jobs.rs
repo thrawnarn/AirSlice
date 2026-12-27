@@ -847,7 +847,7 @@ pub struct QuickPrint {
     filament_profile: Option<String>,
     #[serde(default)]
     print: Option<PrintOptions>,
-    /// Copies (any file); scale and rotation (STL/OBJ/STEP only).
+    /// Copies (any file); size and rotation (STL/OBJ/STEP only).
     #[serde(default, flatten)]
     transform: crate::models::MeshTransform,
     /// STL/OBJ/STEP: slice with the filament in this tray.

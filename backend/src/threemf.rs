@@ -544,6 +544,270 @@ fn turn_items(src: &Path, dest: &Path, turns: &[(String, Turn)], scale: Option<f
     })
 }
 
+/// Where a project keeps settings that only apply between two heights.
+const HEIGHT_RANGES: &str = "Metadata/layer_config_ranges.xml";
+
+/// Copies the project with everything on `plates` at another size (1.5 = 150 %).
+/// Objects and the distances between them scale together, about the middle of
+/// the plate's footprint as the file has it and the plate's surface, so parts
+/// keep fitting each other. What happens at a height (pauses, filament changes,
+/// the project's own layer heights, settings by height) follows along; without
+/// that it stays at the old height, and OrcaSlicer drops the layer heights
+/// (checked on 2.4.2, 2026-12-27).
+///
+/// Copies of the plate's objects on other plates get the size too, since later
+/// steps work per object, but stay where they are: moved towards this plate's
+/// middle they'd be printed along with it.
+pub fn scale_plates(src: &Path, dest: &Path, plates: &[u32], factor: f64) -> anyhow::Result<()> {
+    let (model, settings) = {
+        let mut zip = open(src)?;
+        (read_text(&mut zip, "3D/3dmodel.model").unwrap_or_default(), read_text(&mut zip, MODEL_SETTINGS).unwrap_or_default())
+    };
+    let item = regex::Regex::new(r#"<item\b[^>]*>"#)?;
+    let object_id = regex::Regex::new(r#"\bobjectid=["']([^"']*)["']"#)?;
+    let transform = regex::Regex::new(r#"\btransform=["']([^"']*)["']"#)?;
+    // (object, transform) of each build item.
+    let items: Vec<(String, [f64; 12])> = item
+        .find_iter(&model)
+        .map(|m| {
+            let id = object_id.captures(m.as_str()).map(|c| c[1].to_string()).unwrap_or_default();
+            (id, transform.captures(m.as_str()).map_or(IDENTITY, |c| numbers(&c[1])))
+        })
+        .collect();
+    let on_plates = plate_instances(&settings, plates)?;
+    // Which items each plate has; a file without plates is one plate.
+    let groups: Vec<Vec<usize>> = match &on_plates {
+        None => vec![(0..items.len()).collect()],
+        Some(plates) => plates
+            .iter()
+            .map(|instances| {
+                instances.iter().filter_map(|(id, n)| items.iter().enumerate().filter(|(_, (i, _))| i == id).nth(*n).map(|(at, _)| at)).collect()
+            })
+            .collect(),
+    };
+    // Rather no print than one at the old size.
+    if groups.iter().any(Vec::is_empty) {
+        anyhow::bail!("this file can't be printed at another size: AirSlice can't tell which objects are on the plate");
+    }
+    let mut ids: Vec<String> = groups.iter().flatten().map(|i| items[*i].0.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    let points = crate::preview::object_points(src, &ids)?;
+    // The middle each item on the plates is scaled about.
+    let mut middles: HashMap<usize, (f64, f64)> = HashMap::new();
+    for group in &groups {
+        let mut e = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for (id, m) in group.iter().map(|i| &items[*i]) {
+            let at = |v: [f64; 4]| [v[0] + m[9], v[1] + m[10], v[2] + m[9], v[3] + m[10]];
+            // Without points (no mesh found) its origin has to do.
+            let b = at(points.get(id).and_then(|p| extent(&m[..9].try_into().unwrap(), p)).map_or([0.0; 4], |x| [x[0], x[1], x[3], x[4]]));
+            e = [e[0].min(b[0]), e[1].min(b[1]), e[2].max(b[2]), e[3].max(b[3])];
+        }
+        for i in group {
+            middles.entry(*i).or_insert(((e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0));
+        }
+    }
+    // OrcaSlicer numbers objects in the order build items first name them.
+    let mut order: Vec<&str> = Vec::new();
+    for (id, _) in &items {
+        if !order.contains(&id.as_str()) {
+            order.push(id);
+        }
+    }
+    let scaled_number = |n: &str| n.trim().parse::<usize>().ok().and_then(|n| order.get(n.checked_sub(1)?)).is_some_and(|id| ids.iter().any(|i| i == id));
+
+    let (first, layer) = file_layers(src);
+    let range_object = regex::Regex::new(r#"(?s)<object\b[^>]*\bid="([^"]*)"[^>]*>.*?</object>"#)?;
+    let range_z = regex::Regex::new(r#"\b(min_z|max_z)="([^"]*)""#)?;
+    rewrite(src, dest, &["3D/3dmodel.model", CUSTOM_GCODE, LAYER_PROFILE, HEIGHT_RANGES], |name, text| {
+        Ok(match name {
+            CUSTOM_GCODE => edit_change_heights(&text, on_plates.is_some().then_some(plates), |z| scaled_change(z, first, layer, factor))?,
+            LAYER_PROFILE => text
+                .lines()
+                .map(|line| match line.split_once('|') {
+                    // object_id=<n>|z;height;z;height…
+                    Some((head, list)) if head.trim().strip_prefix("object_id=").is_some_and(scaled_number) => {
+                        let values: Vec<String> = list
+                            .split(';')
+                            .enumerate()
+                            .map(|(i, v)| match v.trim().parse::<f64>() {
+                                Ok(z) if i % 2 == 0 => number(z * factor),
+                                _ => v.to_string(),
+                            })
+                            .collect();
+                        format!("{head}|{}\n", values.join(";"))
+                    }
+                    _ => format!("{line}\n"),
+                })
+                .collect(),
+            HEIGHT_RANGES => range_object
+                .replace_all(&text, |o: &regex::Captures| {
+                    if !scaled_number(&o[1]) {
+                        return o[0].to_string();
+                    }
+                    range_z
+                        .replace_all(&o[0], |c: &regex::Captures| match c[2].parse::<f64>() {
+                            Ok(z) => format!(r#"{}="{}""#, &c[1], number(z * factor)),
+                            Err(_) => c[0].to_string(),
+                        })
+                        .into_owned()
+                })
+                .into_owned(),
+            _ => {
+                let mut at = 0..items.len();
+                item.replace_all(&text, |m: &regex::Captures| {
+                    let tag = &m[0];
+                    let Some((n, (id, from))) = at.next().map(|n| (n, &items[n])) else { return tag.to_string() };
+                    if !ids.contains(id) {
+                        return tag.to_string();
+                    }
+                    let (cx, cy) = middles.get(&n).copied().unwrap_or((from[9], from[10]));
+                    let current = transform.captures(tag);
+                    let mut v = from.map(|n| n * factor);
+                    v[9] += cx * (1.0 - factor);
+                    v[10] += cy * (1.0 - factor);
+                    let scaled = format!(r#"transform="{}""#, v.map(number).join(" "));
+                    match current {
+                        Some(_) => transform.replace(tag, scaled.as_str()).into_owned(),
+                        None => tag.replacen("<item", &format!("<item {scaled}"), 1),
+                    }
+                })
+                .into_owned()
+            }
+        }
+        .into_bytes())
+    })
+}
+
+const IDENTITY: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
+/// A 3MF transform's twelve numbers; no change when it doesn't have them.
+fn numbers(raw: &str) -> [f64; 12] {
+    raw.split_whitespace().filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().unwrap_or(IDENTITY)
+}
+
+fn number(v: f64) -> String {
+    let t = format!("{v:.9}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".into() } else { t.into() }
+}
+
+/// Per plate, its (object id, which of the object's build items).
+type Instances = Vec<Vec<(String, usize)>>;
+
+/// What stands on each of `plates`; `None` when the file has no plates.
+fn plate_instances(settings: &str, plates: &[u32]) -> anyhow::Result<Option<Instances>> {
+    let block = regex::Regex::new(r#"(?s)<plate>.*?</plate>"#)?;
+    let instance = regex::Regex::new(r#"(?s)<model_instance>.*?</model_instance>"#)?;
+    let value = |text: &str, key: &str| regex::Regex::new(&format!(r#"key="{key}"\s+value="([^"]*)""#)).ok()?.captures(text).map(|c| c[1].to_string());
+    let blocks: Vec<&str> = block.find_iter(settings).map(|b| b.as_str()).collect();
+    if blocks.is_empty() {
+        return Ok(None);
+    }
+    let found = plates.iter().map(|p| {
+        let of_plate = blocks.iter().find(|b| value(b, "plater_id").and_then(|v| v.parse().ok()) == Some(*p));
+        let of_plate = of_plate.into_iter().flat_map(|b| instance.find_iter(b));
+        of_plate.filter_map(|i| Some((value(i.as_str(), "object_id")?, value(i.as_str(), "instance_id").and_then(|v| v.parse().ok()).unwrap_or(0)))).collect()
+    });
+    Ok(Some(found.collect()))
+}
+
+/// Changes the heights (`top_z`) of the pauses and filament changes on `plates`
+/// (`None`: on every plate).
+fn edit_change_heights(text: &str, plates: Option<&[u32]>, new: impl Fn(f64) -> f64) -> anyhow::Result<String> {
+    let block = regex::Regex::new(r#"(?s)<plate>.*?</plate>"#)?;
+    let id = regex::Regex::new(r#"<plate_info\b[^>]*\bid="(\d+)""#)?;
+    let top = regex::Regex::new(r#"\btop_z="([^"]*)""#)?;
+    Ok(block
+        .replace_all(text, |b: &regex::Captures| {
+            // A block that doesn't say its plate is the first one's.
+            let plate = id.captures(&b[0]).and_then(|c| c[1].parse().ok()).unwrap_or(1);
+            if plates.is_some_and(|p| !p.contains(&plate)) {
+                return b[0].to_string();
+            }
+            top.replace_all(&b[0], |c: &regex::Captures| match c[1].parse::<f64>() {
+                Ok(z) => format!(r#"top_z="{}""#, number(new(z))),
+                Err(_) => c[0].to_string(),
+            })
+            .into_owned()
+        })
+        .into_owned())
+}
+
+/// The heights (mm) of the pauses and filament changes on `plate`.
+fn change_heights(text: &str, plates: Option<&[u32]>) -> Vec<f64> {
+    let found = std::cell::RefCell::new(Vec::new());
+    let _ = edit_change_heights(text, plates, |z| {
+        found.borrow_mut().push(z);
+        z
+    });
+    found.into_inner()
+}
+
+/// The first and other layers' height a project was made with, mm.
+pub fn file_layers(path: &Path) -> (f64, f64) {
+    let layers = |key| project_setting(path, key).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > 0.0);
+    let layer = layers("layer_height").unwrap_or(0.2);
+    (layers("initial_layer_print_height").unwrap_or(layer), layer)
+}
+
+/// A pause or filament change at `top_z` comes *before* the layer that ends
+/// there (OrcaSlicer 2.4.2, 2026-12-27), so what's printed by then is a layer
+/// less, and that is the height to scale.
+fn scaled_change(top_z: f64, first: f64, layer: f64, factor: f64) -> f64 {
+    if top_z <= first + 1e-6 { top_z } else { (top_z - layer) * factor + layer }
+}
+
+/// Copies the project with the pauses and filament changes on `plate` put on
+/// the layers it will be sliced with (`first`, `layer`); the project was made
+/// with `made` (`file_layers`). A layer has a pocket's roof when its middle is
+/// above the pocket, so the nearest layer is the last one before it closes.
+/// Gives the heights printed by then; none, and no copy, without any changes.
+pub fn snap_changes(src: &Path, dest: &Path, plate: u32, made: (f64, f64), first: f64, layer: f64) -> anyhow::Result<Vec<f64>> {
+    let mut zip = open(src)?;
+    let Some(text) = read_text(&mut zip, CUSTOM_GCODE) else { return Ok(vec![]) };
+    let on = read_text(&mut zip, MODEL_SETTINGS).is_some_and(|s| s.contains("<plate>")).then_some([plate]);
+    let on = on.as_ref().map(|p| p.as_slice());
+    if first <= 0.0 || layer <= 0.0 || change_heights(&text, on).is_empty() {
+        return Ok(vec![]);
+    }
+    let printed = |top_z: f64| {
+        let z = if top_z <= made.0 + 1e-6 { 0.0 } else { top_z - made.1 };
+        if z <= first / 2.0 { 0.0 } else { first + ((z - first) / layer - 0.5 - 1e-6).ceil().max(0.0) * layer }
+    };
+    let heights = change_heights(&text, on).into_iter().map(printed).collect();
+    let text = edit_change_heights(&text, on, |z| match printed(z) {
+        0.0 => first,
+        done => done + layer,
+    })?;
+    rewrite(src, dest, &[CUSTOM_GCODE], |_, _| Ok(text.clone().into_bytes()))?;
+    Ok(heights)
+}
+
+/// Some objects have a layer height of their own, for all or part of their height.
+pub fn has_own_layers(path: &Path) -> bool {
+    let Ok(mut zip) = open(path) else { return false };
+    read_text(&mut zip, HEIGHT_RANGES).is_some_and(|t| t.contains(r#""layer_height""#)) || read_text(&mut zip, MODEL_SETTINGS).is_some_and(|t| t.contains(r#"key="layer_height""#))
+}
+
+/// `plate` has pauses or filament changes at a height.
+pub fn has_changes(path: &Path, plate: u32) -> bool {
+    let Ok(mut zip) = open(path) else { return false };
+    let paged = read_text(&mut zip, MODEL_SETTINGS).is_some_and(|s| s.contains("<plate>"));
+    read_text(&mut zip, CUSTOM_GCODE).is_some_and(|t| !change_heights(&t, paged.then_some(&[plate][..])).is_empty())
+}
+
+/// Something on `plates` belongs to a height: a pause, a filament change, layer
+/// heights of its own or settings for part of the height.
+/// The last two count for any plate: they go by object number, and taking plates
+/// out (`single_plate`) shifts those.
+pub fn has_height_content(path: &Path, plates: &[u32]) -> bool {
+    let Ok(mut zip) = open(path) else { return false };
+    has_layer_profile(path)
+        || read_text(&mut zip, HEIGHT_RANGES).is_some_and(|t| t.contains("<range"))
+        || plates.iter().any(|p| has_changes(path, *p))
+}
+
 /// Every build item of the file (a mesh exported to a project) turned the same
 /// way from the mesh's own orientation at `scale`: OrcaSlicer turns an STL
 /// 180° around Z when it imports one (seen on 2.4.2, 2026-12-16), which the
@@ -1392,6 +1656,109 @@ pub mod tests {
         let e = extent(&l, &pts).unwrap();
         assert_eq!((e[2] + v[11], e[5] + v[11]), (0.0, 20.0), "{out}");
         assert_eq!(((e[0] + e[3]) / 2.0 + v[9], (e[1] + e[4]) / 2.0 + v[10]), (105.0, 60.0), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 10 mm cube from its own corner.
+    fn cube_object(id: u32) -> String {
+        let v: String = (0..8).map(|i| format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, (i & 1) * 10, (i >> 1 & 1) * 10, (i >> 2) * 10)).collect();
+        format!(r#"<object id="{id}" type="model"><mesh><vertices>{v}</vertices><triangles><triangle v1="0" v2="1" v3="7"/></triangles></mesh></object>"#)
+    }
+
+    /// Plate 1: objects 2 and 3, 2 mm apart. Plate 2: object 4 and a second copy of 3.
+    fn cubes(path: &Path, more: &[(&str, &[u8])]) {
+        let model = format!(
+            r#"<model><resources>{}{}{}</resources><build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 100 100 0"/><item objectid="3" transform="1 0 0 0 1 0 0 0 1 112 100 0"/><item objectid="4" transform="1 0 0 0 1 0 0 0 1 400 100 0"/><item objectid="3" transform="1 0 0 0 1 0 0 0 1 450 100 0"/></build></model>"#,
+            cube_object(2), cube_object(3), cube_object(4)
+        );
+        let on = |o: u32, n: u32| format!(r#"<model_instance><metadata key="object_id" value="{o}"/><metadata key="instance_id" value="{n}"/></model_instance>"#);
+        let settings = format!(
+            r#"<config><plate><metadata key="plater_id" value="1"/>{}{}</plate><plate><metadata key="plater_id" value="2"/>{}{}</plate></config>"#,
+            on(2, 0), on(3, 0), on(4, 0), on(3, 1)
+        );
+        let mut entries: Vec<(&str, &[u8])> = vec![("3D/3dmodel.model", model.as_bytes()), (super::MODEL_SETTINGS, settings.as_bytes())];
+        entries.extend_from_slice(more);
+        make_3mf(path, &entries);
+    }
+
+    #[test]
+    fn scales_a_plate_about_its_middle() {
+        let dir = std::env::temp_dir().join(format!("as-3mf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dest) = (dir.join("a.3mf"), dir.join("b.3mf"));
+        cubes(&src, &[]);
+        scale_plates(&src, &dest, &[1], 1.5).unwrap();
+        let out = entry(&dest, "3D/3dmodel.model");
+        // The footprint was x 100–122, y 100–110, so its middle is (111, 105); the 2 mm gap becomes 3.
+        assert!(out.contains(r#"objectid="2" transform="1.5 0 0 0 1.5 0 0 0 1.5 94.5 97.5 0""#), "{out}");
+        assert!(out.contains(r#"objectid="3" transform="1.5 0 0 0 1.5 0 0 0 1.5 112.5 97.5 0""#), "{out}");
+        // The copy on plate 2 gets the size too, but stays there and didn't count for the middle. Object 4 is left alone.
+        assert!(out.contains(r#"objectid="3" transform="1.5 0 0 0 1.5 0 0 0 1.5 450 100 0""#), "{out}");
+        assert!(out.contains(r#"objectid="4" transform="1 0 0 0 1 0 0 0 1 400 100 0""#), "{out}");
+        // Leaving an object out afterwards moves nothing.
+        let left = dir.join("c.3mf");
+        keep_plate_objects(&dest, &left, 1, &["2".into()]).unwrap();
+        assert!(entry(&left, "3D/3dmodel.model").contains(r#"objectid="2" transform="1.5 0 0 0 1.5 0 0 0 1.5 94.5 97.5 0""#));
+        // Single quotes are XML too; a plate that isn't there is refused, not printed at the old size.
+        make_3mf(&src, &[("3D/3dmodel.model", b"<model><build><item objectid='2' transform='1 0 0 0 1 0 0 0 1 10 10 0'/></build></model>")]);
+        scale_plates(&src, &dest, &[1], 2.0).unwrap();
+        assert!(entry(&dest, "3D/3dmodel.model").contains(r#"transform="2 0 0 0 2 0 0 0 2 10 10 0""#));
+        cubes(&src, &[]);
+        assert!(scale_plates(&src, &dest, &[3], 2.0).is_err());
+        make_3mf(&src, &[("3D/3dmodel.model", b"<model><build/></model>")]);
+        assert!(scale_plates(&src, &dest, &[1], 2.0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scales_a_plain_3mf() {
+        let dir = std::env::temp_dir().join(format!("as-3mf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dest) = (dir.join("a.3mf"), dir.join("b.3mf"));
+        // No plates, one item without a transform, one without a mesh.
+        let model = format!(r#"<model><resources>{}</resources><build><item objectid="2"/><item objectid="9" transform="1 0 0 0 1 0 0 0 1 30 10 5"/></build></model>"#, cube_object(2));
+        make_3mf(&src, &[("3D/3dmodel.model", model.as_bytes())]);
+        scale_plates(&src, &dest, &[1], 2.0).unwrap();
+        let out = entry(&dest, "3D/3dmodel.model");
+        assert!(out.contains(r#"<item transform="2 0 0 0 2 0 0 0 2 -15 -5 0" objectid="2"/>"#), "{out}");
+        assert!(out.contains(r#"objectid="9" transform="2 0 0 0 2 0 0 0 2 45 15 10""#), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scales_what_happens_at_a_height() {
+        let dir = std::env::temp_dir().join(format!("as-3mf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dest, raised) = (dir.join("a.3mf"), dir.join("b.3mf"), dir.join("c.3mf"));
+        let changes = br#"<custom_gcodes_per_layer><plate><plate_info id="1"/><layer top_z="5" type="1"/></plate><plate><plate_info id="2"/><layer top_z="5" type="1"/></plate></custom_gcodes_per_layer>"#;
+        let ranges = br#"<objects><object id="1"><range min_z="1" max_z="4"><option opt_key="wall_loops">4</option></range></object><object id="3"><range min_z="1" max_z="4"/></object></objects>"#;
+        cubes(&src, &[(super::CUSTOM_GCODE, changes), (LAYER_PROFILE, b"object_id=1|0;0.2;10;0.1\nobject_id=3|0;0.2;10;0.1\n"), (super::HEIGHT_RANGES, ranges)]);
+        assert!(has_height_content(&src, &[1]));
+        scale_plates(&src, &dest, &[1], 1.5).unwrap();
+        // Objects are numbered by build item: 1 is object 2 (plate 1), 3 is object 4 (plate 2).
+        assert_eq!(entry(&dest, LAYER_PROFILE), "object_id=1|0;0.2;15;0.1\nobject_id=3|0;0.2;10;0.1\n");
+        let out = entry(&dest, super::HEIGHT_RANGES);
+        assert!(out.contains(r#"<range min_z="1.5" max_z="6"><option opt_key="wall_loops">4<"#) && out.contains(r#"<range min_z="1" max_z="4"/>"#), "{out}");
+        let out = entry(&dest, super::CUSTOM_GCODE);
+        // 4.8 mm is printed before the layer ending at 5, so 7.2 mm at 150 %.
+        assert!(out.contains(r#"id="1"/><layer top_z="7.4""#) && out.contains(r#"id="2"/><layer top_z="5""#), "{out}");
+        let snapped = |plate, first, layer| {
+            let done = snap_changes(&dest, &raised, plate, (0.2, 0.2), first, layer).unwrap();
+            let top = change_heights(&entry(&raised, super::CUSTOM_GCODE), Some(&[plate]));
+            format!("{:.2} {:.2}", done[0], top[0])
+        };
+        assert_eq!(snapped(1, 0.2, 0.2), "7.20 7.40");
+        assert_eq!(snapped(2, 0.2, 0.2), "4.80 5.00");
+        // Other layers: the nearest; a pocket halfway into a layer isn't closed first.
+        assert_eq!(snapped(1, 0.2, 0.28), "7.20 7.48");
+        assert_eq!(snapped(1, 0.1, 0.2), "7.10 7.30");
+        assert_eq!(scaled_change(5.0, 0.2, 0.2, 0.5), 2.6);
+        assert_eq!(scaled_change(0.2, 0.2, 0.2, 3.0), 0.2);
+        assert!(!has_own_layers(&src));
+        cubes(&src, &[(super::CUSTOM_GCODE, changes)]);
+        assert!(has_height_content(&src, &[2]) && !has_height_content(&src, &[3]));
+        cubes(&src, &[]);
+        assert!(!has_height_content(&src, &[1]) && snap_changes(&src, &raised, 1, (0.2, 0.2), 0.2, 0.2).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
