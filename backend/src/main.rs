@@ -142,6 +142,7 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     let is_api = req.uri().path().contains("/api/");
     let is_asset = req.uri().path().contains("/assets/");
     let mut res = next.run(req).await;
+    let failed = res.status().is_client_error() || res.status().is_server_error();
     let h = res.headers_mut();
     h.insert("x-content-type-options", header::HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", header::HeaderValue::from_static("same-origin"));
@@ -160,10 +161,11 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     if !h.contains_key(header::CACHE_CONTROL) {
         // Without a Cache-Control the browser guesses how long to keep index.html
         // (10 % of its age), and an installed iPhone app kept an old build for
-        // hours. Vite's assets have hashed names, so only they may be kept.
+        // hours. Vite's assets have hashed names, so only they may be kept, and not
+        // their 404s: a missing file would stay missing in that browser for a year.
         let v = if is_api {
             "no-store"
-        } else if is_asset {
+        } else if is_asset && !failed {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"

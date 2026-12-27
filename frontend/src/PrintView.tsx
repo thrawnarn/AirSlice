@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, findModelLink } from "./api";
 import type { Turn, ConnectionSettings, FilamentInfo, Job, MeshTransform, NextPlateSuggestion, PlateInfo, SliceTweaks, Printer, ProfileChoices, QueueEntry, ResolvedModel, SlicedFile, Spool as SpoolmanSpool, Suggestion, Tray, TrayFilament } from "./types";
 import { CollectionPicker, SaveToCollection, makerworldCollection } from "./CollectionsView";
@@ -10,6 +10,7 @@ import { locale, tr } from "./i18n";
 import { FilamentNotices, useFilamentCheck } from "./FilamentCheck";
 import { FileRow, ModelPanel, SOURCE_NAMES, shortModel } from "./ModelView";
 import { QueueBoard } from "./Queue";
+import { lazyPart } from "./lazyPart";
 import { fitOn, type Layout } from "./fit";
 
 // No `accept` on the file inputs: iOS turns the extensions into file types and
@@ -22,25 +23,18 @@ function modelFiles(list: FileList | null): File[] {
   return ok;
 }
 
-const PlatePreview = lazy(() => import("./PlatePreview"));
-const LayerView = lazy(() => import("./LayerView"));
-
-
-function Preview(props: Parameters<typeof PlatePreview>[0]) {
-  return (
-    <Suspense
-      fallback={
-        <div className="preview">
-          <div className="preview-canvas">
-            <div className="preview-msg">{tr("Loading preview…")}</div>
-          </div>
-        </div>
-      }
-    >
-      <PlatePreview {...props} />
-    </Suspense>
-  );
-}
+const Preview = lazyPart(
+  () => import("./PlatePreview"),
+  () => (
+    <div className="preview">
+      <div className="preview-canvas">
+        <div className="preview-msg">{tr("Loading preview…")}</div>
+      </div>
+    </div>
+  ),
+  true,
+);
+const LayerView = lazyPart(() => import("./LayerView"), () => <p className="faint">{tr("Loading…")}</p>);
 
 type Props = {
   jobId: string | null;
@@ -1729,9 +1723,7 @@ function PrintOptions({ job, printers, onChange }: { job: Job; printers: Printer
       )}
       {showLayers && (
         <Sheet title={tr("Layers")} onClose={() => setShowLayers(false)}>
-          <Suspense fallback={<p className="faint">{tr("Loading…")}</p>}>
-            <LayerView jobId={job.id} colorFor={mappedColor} />
-          </Suspense>
+          <LayerView jobId={job.id} colorFor={mappedColor} />
         </Sheet>
       )}
       <div className="facts">
