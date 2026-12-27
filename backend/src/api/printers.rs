@@ -250,6 +250,9 @@ async fn validate(state: &Shared, input: PrinterInput, existing: Option<&Printer
     } else {
         printer_model
     };
+    if let Some(why) = crate::printer::model::wrong_profile(&serial, &printer_model) {
+        return Err(AppError::bad_request(why));
+    }
     let (plates, default_plate) = validate_plates(input.plates, clean(input.default_plate))?;
     let camera = match input.camera.trim() {
         "" | "off" => String::new(),

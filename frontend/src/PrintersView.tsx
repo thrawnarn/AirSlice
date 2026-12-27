@@ -773,6 +773,15 @@ function PrinterForm({ printer, onClose, onSaved }: { printer: Printer | null; o
       .catch(() => setChoices(null));
   }, [f.machine_profile, machines]);
 
+  // The serial number tells the model, so a new printer gets its profile from it
+  // until the person picks one (another nozzle).
+  const serialMachines = (machines ?? []).filter((m) => m.serial_prefixes.some((p) => f.serial.trim().startsWith(p)));
+  const detected = serialMachines.find((m) => m.nozzle === "0.4") ?? serialMachines[0];
+  const [picked, setPicked] = useState(!!printer);
+  useEffect(() => {
+    if (!picked) set("machine_profile", detected?.name ?? "");
+  }, [detected?.name, picked]);
+
   const models = useMemo(() => {
     const groups = new Map<string, MachineProfile[]>();
     for (const m of machines ?? []) {
@@ -879,7 +888,15 @@ function PrinterForm({ printer, onClose, onSaved }: { printer: Printer | null; o
         <label className="field">
           <span>{tr("Printer model and nozzle")}</span>
           {machines ? (
-            <select className="input" value={f.machine_profile} onChange={(e) => set("machine_profile", e.target.value)} required>
+            <select
+              className="input"
+              value={f.machine_profile}
+              onChange={(e) => {
+                setPicked(true);
+                set("machine_profile", e.target.value);
+              }}
+              required
+            >
               <option value="" disabled>
                 {tr("Choose…")}
               </option>
@@ -902,6 +919,7 @@ function PrinterForm({ printer, onClose, onSaved }: { printer: Printer | null; o
               required
             />
           )}
+          {!picked && detected && <small>{tr("From the serial number. Change it if the printer has another nozzle than {0} mm.", [detected.nozzle])}</small>}
           {machinesError && <small>{tr("Slicer profiles aren't available ({0}). Type the profile name exactly.", [machinesError])}</small>}
           {f.machine_profile && !/\bP1[SP]\b/i.test(f.machine_profile) && (
             <small>

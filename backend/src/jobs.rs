@@ -1171,6 +1171,9 @@ pub async fn slice(state: &Shared, id: &str, opts: SliceOptions) -> anyhow::Resu
     let inspection = job.inspection.clone().ok_or_else(|| anyhow!("file is not downloaded yet"))?;
     let input = job_dir(state, id).join(job.input_file.as_deref().ok_or_else(|| anyhow!("file is missing"))?);
     let printer = find_printer(state, opts.printer_id.as_deref()).await?;
+    if let Some(why) = crate::printer::model::wrong_profile(&printer.serial, &printer.printer_model) {
+        bail!("{why}");
+    }
     let plate = match opts.plate {
         Some(p) => {
             if !inspection.plates.iter().any(|x| x.index == p) {
@@ -1762,6 +1765,7 @@ pub async fn print(state: &Shared, id: &str, opts: PrintOptions) -> anyhow::Resu
     if let Some(m) = &opts.ams_mapping {
         check_mapping(&slice, m)?;
     }
+    check_made_for(&printer, sliced_path(state, &job, &slice)?).await?;
     let status = state.printers.status(&printer.id).await;
     if status.connected {
         if status.is_busy() {
@@ -2064,6 +2068,23 @@ async fn wait_and_send_inner(state: Shared, id: String) {
 }
 
 /// Upload and start, with retries for the hiccups of a printer on Wi-Fi.
+fn sliced_path(state: &Shared, job: &Job, slice: &SliceOutcome) -> anyhow::Result<PathBuf> {
+    if !slice.output_path.as_os_str().is_empty() {
+        return Ok(slice.output_path.clone());
+    }
+    Ok(job_dir(state, &job.id).join(job.output_file.as_deref().ok_or_else(|| anyhow!("sliced file is missing"))?))
+}
+
+/// Refuse a file sliced for another kind of printer: one sliced before the
+/// printer's profile was corrected, or an uploaded one.
+async fn check_made_for(printer: &Printer, file: PathBuf) -> anyhow::Result<()> {
+    let model = tokio::task::spawn_blocking(move || crate::threemf::printer_model(&file)).await?;
+    match model.and_then(|m| crate::printer::model::wrong_file(printer, &m)) {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
 async fn send(
     state: &Shared,
     id: &str,
@@ -2089,12 +2110,9 @@ async fn send(
         bail!("{why}");
     }
     let use_ams = ams.iter().any(|&t| (0..crate::printer::status::EXTERNAL_TRAY).contains(&t));
-    let local = slice.output_path.clone();
-    let local = if local.as_os_str().is_empty() {
-        job_dir(state, id).join(job.output_file.as_deref().ok_or_else(|| anyhow!("sliced file is missing"))?)
-    } else {
-        local
-    };
+    let local = sliced_path(state, &job, &slice)?;
+    // Here too: a print can wait for its printer across an update of AirSlice.
+    check_made_for(&printer, local.clone()).await?;
     // The name tells slices apart: the printer only shows name and size,
     // and "already there" must mean this very slice (starting it again skips
     // the upload; a new slice of the same plate, even of equal size, doesn't).
@@ -3107,6 +3125,40 @@ mod flow_tests {
         assert!(!j.auto && j.auto_print.is_none(), "never prints by itself after this");
         // It has its file now.
         assert!(give_file(&state, &id, "3dbenchy.stl", chunks(vec![Ok(STL)])).await.is_err());
+    }
+
+    /// An A1 mini set up as an A1 got an A1's start moves, and hit its frame.
+    #[tokio::test]
+    async fn nothing_is_made_or_sent_for_another_printer_model() {
+        let state = app(50).await;
+        let set = |serial: &'static str, model: &'static str| {
+            state.store.update(move |d| {
+                d.printers[0].serial = serial.into();
+                d.printers[0].printer_model = model.into();
+            })
+        };
+        let mut z = zip::ZipWriter::new_append(std::io::Cursor::new(sliced_file(1))).unwrap();
+        z.start_file("Metadata/project_settings.config", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, br#"{"printer_model":"Bambu Lab A1"}"#).unwrap();
+        let file = z.finish().unwrap().into_inner();
+        let chunks = futures::stream::iter([Ok::<_, std::convert::Infallible>(bytes::Bytes::from(file))]);
+        let id = create_upload(&state, "a.gcode.3mf", chunks).await.unwrap().id;
+
+        set("0300AA000000000", "Bambu Lab A1").await.unwrap();
+        let e = slice(&state, &id, SliceOptions::default()).await.unwrap_err().to_string();
+        assert!(e.contains("serial number says this is a Bambu Lab A1 mini"), "{e}");
+
+        // The profile is corrected, but the file is still for an A1.
+        set("0300AA000000000", "Bambu Lab A1 mini").await.unwrap();
+        slice(&state, &id, SliceOptions::default()).await.unwrap();
+        assert_eq!(settled(&state, &id).await.state, JobState::Sliced);
+        let e = print(&state, &id, PrintOptions::default()).await.unwrap_err().to_string();
+        assert!(e.contains("sliced for a Bambu Lab A1, but Fake is a Bambu Lab A1 mini"), "{e}");
+        assert_eq!(get_job(&state, &id).await.unwrap().state, JobState::Sliced);
+
+        set("03900A000000000", "Bambu Lab A1").await.unwrap();
+        assert_eq!(print(&state, &id, PrintOptions::default()).await.unwrap().state, JobState::Waiting);
+        done(&state);
     }
 
     #[tokio::test]

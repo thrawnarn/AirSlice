@@ -389,6 +389,13 @@ pub fn slice_results(path: &Path) -> anyhow::Result<(Vec<PlateSlice>, u32)> {
     Ok((plates, slots.max(max_used)))
 }
 
+/// The printer a 3MF is set up or sliced for.
+pub fn printer_model(path: &Path) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let settings: serde_json::Value = serde_json::from_str(&read_text(&mut zip, "Metadata/project_settings.config")?).ok()?;
+    settings.get("printer_model")?.as_str().filter(|m| !m.is_empty()).map(str::to_string)
+}
+
 /// Whether the 3MF carries slicer project settings (Bambu Studio/OrcaSlicer
 /// projects do; plain 3MFs from CAD programs don't).
 pub fn has_project_settings(path: &Path) -> bool {

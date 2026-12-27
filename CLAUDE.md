@@ -120,6 +120,9 @@ screenshots).
   Uploading/Waiting; one `wait_and_send` loop per job (`WAITING`).
 - `JobState::in_use()` = busy or Started: slice/reslice/enqueue/slice_all/delete refuse it and
   the history limit never drops it (`is_busy` alone is what a restart interrupts).
+- Printer model from the serial number (`printer/model.rs`): the form picks the profile by it, and a profile (saving, slicing) or
+  a sliced file (`jobs::check_made_for`: its `printer_model`) for another machine is refused. An A1 mini set up as an A1 ran its head into the
+  frame on the A1's start moves (X -48 to 267; 2026-12-26). X1 and P1 count as one machine; unknown serials pass.
 - Never send `project_file` while the printer is busy (A1 mini cancels the running job).
 - Connection test (`PrinterManager::commands_refused`): re-sends the chamber light's
   current mode and watches 4 s for HMS 0500_0500_0001_0007 (Developer Mode off).

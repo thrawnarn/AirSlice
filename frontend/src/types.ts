@@ -516,6 +516,8 @@ export interface MachineProfile {
   name: string;
   printer_model: string;
   nozzle: string;
+  /** What this model's serial numbers start with, when known. */
+  serial_prefixes: string[];
 }
 
 /** A build plate OrcaSlicer knows; `value` is what the slicer and AirSlice store. */

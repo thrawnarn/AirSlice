@@ -18,6 +18,8 @@ pub struct MachineProfile {
     pub name: String,
     pub printer_model: String,
     pub nozzle: String,
+    /// What the serial numbers of this model start with, when known.
+    pub serial_prefixes: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,10 +128,14 @@ impl ProfileIndex {
         let mut out: Vec<MachineProfile> = self
             .machines
             .iter()
-            .map(|(name, v)| MachineProfile {
-                name: name.clone(),
-                printer_model: v.get("printer_model").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-                nozzle: first_string(v.get("nozzle_diameter")).unwrap_or_default(),
+            .map(|(name, v)| {
+                let printer_model = v.get("printer_model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                MachineProfile {
+                    name: name.clone(),
+                    nozzle: first_string(v.get("nozzle_diameter")).unwrap_or_default(),
+                    serial_prefixes: crate::printer::model::serial_prefixes(&printer_model),
+                    printer_model,
+                }
             })
             .collect();
         out.sort_by(|a, b| a.printer_model.cmp(&b.printer_model).then(a.nozzle.cmp(&b.nozzle)));

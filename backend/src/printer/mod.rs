@@ -3,6 +3,7 @@
 pub mod ftp;
 pub mod hms;
 pub mod mapping;
+pub mod model;
 pub mod status;
 
 use crate::models::{ConnectionSettings, Printer, PrintOptions, now};

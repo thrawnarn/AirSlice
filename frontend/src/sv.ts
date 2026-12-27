@@ -236,6 +236,7 @@ export const sv: Record<string, string> = {
   "Found {0} spools.": "Hittade {0} spolar.",
   "From @BotFather, e.g. 123456:ABC…": "Från @BotFather, t.ex. 123456:ABC…",
   "From the file": "Från filen",
+  "From the serial number. Change it if the printer has another nozzle than {0} mm.": "Från serienumret. Ändra om skrivaren har ett annat munstycke än {0} mm.",
   "From your Home Assistant profile, Security": "Från din Home Assistant-profil, Säkerhet",
   "Getting ready on {0}": "Förbereder på {0}",
   "Give the app any name, for example AirSlice, and choose": "Ge appen valfritt namn, till exempel AirSlice, och välj",
