@@ -378,6 +378,10 @@ screenshots).
 - X1/P1 can't print on the front left 18 × 28 mm (`bed_exclude_area` → `Bed::exclude`). When it moves a layout to a smaller plate
   (an A1 project counts for a P1S: 256 mm high against 250), OrcaSlicer 2.4.2 centres it beside that corner, 9 mm right and 14 mm back, per axis
   and only if it fits there. Something on the corner stops it with "Object conflicts were detected" (245 × 245 mm plate, 2026-12-26).
+- `print_sequence` "by object" is carried over from the project, but its spacing suits the author's printer: OrcaSlicer refuses with
+  -63 "Object conflicts … print-by-object" ("too close to others" in its output). `slice` retries with `--orient 0 --arrange 1`
+  (`spread_args`; Orca's arrange keeps the clearance, and may turn objects around Z), then by layer. Checked 2026-12-28, a two-colour
+  X2D card case on a P1S: spread out 2 h 17 / 70 g, by layer 9 h 15 / 159 g (267 filament changes).
 - Lay on face (PlatePreview `onLayFace`, button in the preview): a tap (< 6 px movement) raycasts `t.models`; meshes carry
   `userData.objectId` (null for a bare mesh), turned groups `userData.turned`. The face normal in world space is aligned to −Z
   (`setFromUnitVectors`) and premultiplied onto the group's quaternion, then read back as Euler "ZYX" → `Turn` / `rotate_x/_y/_z`

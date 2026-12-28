@@ -822,6 +822,69 @@ impl Slicer {
             }
         }
 
+        let mut spread_plate = None;
+        // A project printed one object at a time can stand too close together for
+        // this printer's toolhead (made for another printer). Spread the objects
+        // out; printing them all at once instead can mean a filament change per
+        // layer, so that comes last.
+        if run.error.as_deref().is_some_and(|e| e.contains(BY_OBJECT_CONFLICT)) {
+            if let Some(mut spread) = spread_args(&args) {
+                let src = PathBuf::from(args.last().cloned().unwrap_or_default());
+                let mut on = plate;
+                let mut expected = None;
+                if is_3mf(&src) {
+                    let s = src.clone();
+                    let plates = tokio::task::spawn_blocking(move || crate::threemf::inspect(&s)).await??.plates;
+                    expected = plates.iter().find(|p| p.index == plate).map(|p| p.object_count);
+                    // Arranging gathers every plate's objects onto one.
+                    if plates.len() > 1 {
+                        let dest = req.work_dir.join("input-one-plate.3mf");
+                        let d = dest.clone();
+                        tokio::task::spawn_blocking(move || crate::threemf::single_plate(&src, &d, &[plate], 1, 0)).await??;
+                        *spread.last_mut().unwrap() = dest.to_string_lossy().into_owned();
+                        if let Some(i) = spread.iter().position(|a| a == "--slice") {
+                            spread[i + 1] = "1".into();
+                        }
+                        on = 1;
+                    }
+                }
+                reset_dir(&out_dir).await?;
+                tracing::info!("retrying with the objects spread out");
+                let again = self.run(&spread, req.work_dir, &out_dir, req.progress).await?;
+                // What doesn't fit goes to another plate without a word.
+                let placed = match &again.output {
+                    Some(o) if again.error.is_none() && again.status.success() => {
+                        let o = o.clone();
+                        let (plates, _) = tokio::task::spawn_blocking(move || crate::threemf::slice_results(&o)).await??;
+                        plates.iter().find(|p| p.index == on).map(|p| p.object_count)
+                    }
+                    _ => None,
+                };
+                if placed.is_some() && placed == expected {
+                    run = again;
+                    args = spread;
+                    spread_plate = Some(on);
+                    notes.push("moved the objects apart: they're printed one at a time and stood too close together for this printer".into());
+                }
+            }
+            if run.error.is_some() {
+                match &process_path {
+                    Some(p) => set_json_setting(p, PRINT_SEQUENCE, "by layer").await?,
+                    None => {
+                        let dest = req.work_dir.join("input-by-layer.3mf");
+                        let src = PathBuf::from(args.last().cloned().unwrap_or_default());
+                        let (d, set) = (dest.clone(), vec![(PRINT_SEQUENCE.to_string(), "by layer".to_string())]);
+                        tokio::task::spawn_blocking(move || crate::threemf::edit_settings(&src, &d, &[], &set)).await??;
+                        *args.last_mut().unwrap() = dest.to_string_lossy().into_owned();
+                    }
+                }
+                reset_dir(&out_dir).await?;
+                tracing::info!("retrying by layer");
+                run = self.run(&args, req.work_dir, &out_dir, req.progress).await?;
+                notes.push("printed all objects at once: there's no room to print them one at a time on this printer".into());
+            }
+        }
+
         // Models added to a plate can make the prime tower too deep for where it
         // stands (OrcaSlicer's -102), and a project made for another printer can
         // have models where this printer's tower goes (-101, G-code conflicts).
@@ -872,7 +935,7 @@ impl Slicer {
                 log_tail,
                 adjusted,
                 notes,
-                plate: together.then_some(plate),
+                plate: spread_plate.or(together.then_some(plate)),
                 extra_objects,
                 warnings,
             }),
@@ -1235,6 +1298,7 @@ impl Transform {
 
 const BED_TYPE: &str = "curr_bed_type";
 const PRIME_TOWER: &str = "enable_prime_tower";
+const PRINT_SEQUENCE: &str = "print_sequence";
 const BRIM_TYPE: &str = "brim_type";
 /// OrcaSlicer's refusals of a variable layer height profile.
 const VARIABLE_REFUSED: &str = "variable layer height";
@@ -1242,8 +1306,32 @@ const VARIABLE_REFUSED: &str = "variable layer height";
 const TOWER_OFF_BED: &str = "unprintable area";
 /// Part of OrcaSlicer's error for paths that cross, usually the prime tower's.
 const TOWER_CONFLICT: &str = "G-code conflicts";
+/// Part of OrcaSlicer's error for objects the toolhead would hit when they're
+/// printed one at a time (return code -63).
+const BY_OBJECT_CONFLICT: &str = "print-by-object";
 /// OrcaSlicer's plate when nothing says otherwise.
 const DEFAULT_PLATE: &str = "Cool Plate";
+/// The same slice with OrcaSlicer arranging the objects, which keeps the
+/// toolhead's distance between them; `None` when it already did.
+fn spread_args(args: &[String]) -> Option<Vec<String>> {
+    if args.windows(2).any(|w| w[0] == "--arrange" && w[1] == "1") {
+        return None;
+    }
+    let mut out = Vec::with_capacity(args.len() + 4);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a == "--arrange" || a == "--orient" {
+            rest.next();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    // Before the files, which come last.
+    let at = out.iter().position(|a| a == "--allow-newer-file").unwrap_or(0);
+    out.splice(at..at, ["--orient", "0", "--arrange", "1"].map(String::from));
+    Some(out)
+}
+
 /// The last complete progress line OrcaSlicer wrote, e.g.
 /// `{"message":"Generating G-code","total_percent":75,...}`.
 fn latest_progress(text: &str) -> Option<SliceProgress> {
@@ -1370,6 +1458,16 @@ async fn set_json_setting(path: &Path, key: &str, value: &str) -> anyhow::Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn spreads_objects_printed_one_at_a_time() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let spread = |s: &str| spread_args(&args(s)).map(|a| a.join(" "));
+        let want = "--slice 1 --orient 0 --arrange 1 --allow-newer-file in.3mf";
+        assert_eq!(spread("--slice 1 --allow-newer-file in.3mf").as_deref(), Some(want));
+        assert_eq!(spread("--slice 1 --orient 0 --arrange 0 --allow-newer-file in.3mf").as_deref(), Some(want));
+        assert_eq!(spread("--slice 1 --orient 0 --arrange 1 --allow-newer-file in.3mf"), None);
+    }
 
     #[test]
     fn carries_the_authors_changes() {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a project that prints one object at a time could fail with "Object conflicts were detected when using print-by-object mode" when it was made for another printer. AirSlice now moves the objects apart and slices again; if there's no room for that, it prints them all at once. The job's log says which.
+
 ## 0.4.18
 
 - The preview shows the plate of the printer you picked, with the model where OrcaSlicer will put it, also when the project was made for another printer. Below it, each of your printer models says whether the plate's content fits: as it is, after Arrange, with fewer objects, or not at all. The prime tower isn't counted. Thanks to @johankson.
