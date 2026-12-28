@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.19
 
+- Size % also works for 3MF projects: the whole plate is scaled about its middle, and pauses, filament changes and layer heights set at a height move along. Thanks to @johankson.
+- AirSlice picks the printer profile by the printer's serial number, and refuses a profile or a sliced file made for another printer model, which could run the print head into the frame. X1 and P1 count as the same machine. Thanks to @johankson.
 - Fixed: a project that prints one object at a time could fail with "Object conflicts were detected when using print-by-object mode" when it was made for another printer. AirSlice now moves the objects apart and slices again; if there's no room for that, it prints them all at once. The job's log says which.
+- Fixed: a page left open while AirSlice was updated could go blank when it loaded the 3D preview. It now reloads by itself. Thanks to @johankson.
 
 ## 0.4.18
 
